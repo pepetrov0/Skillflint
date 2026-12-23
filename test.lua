@@ -147,9 +147,17 @@ bags = 1 event("BAG_UPDATE") tick() -- too little for one craft: shop again
 assert(label:find("Buy on auction:") and label:find("10x Bolt of Linen") and not label:find("Craft"), label)
 -- the 19 missing take five whole stacks of 4: shown at what they really cost
 assert(label:find("19x Linen Cloth  200c\n"), label)
--- every auction house visit searches again; the progress is added under the plan
+-- reopening the auction house soon after searches nothing, unless asked to; old prices are searched again
 queried = nil
+event("AUCTION_HOUSE_CLOSED") event("AUCTION_HOUSE_SHOW") tick() tick()
+assert(not queried and label:find("Next:"), label)
+SlashCmdList.SKILLFLINT("scan") tick() tick()
+assert(queried == "Linen Cloth")
+event("AUCTION_ITEM_LIST_UPDATE") tick()
+queried = nil
+time = function() return os.time() + 60 * 60 end
 event("AUCTION_HOUSE_CLOSED") event("AUCTION_HOUSE_SHOW") tick()
+time = os.time
 assert(queried == "Linen Cloth")
 tick()
 assert(label:find("Searching") and not label:find("Next:") and not label:find("\n\n\n"), label) -- nothing selected mid-scan

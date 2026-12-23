@@ -3,7 +3,7 @@
 *Shows the cheapest thing to craft next to level a profession to 450*
 
 ![WoW 3.3.5a (WotLK)](https://img.shields.io/badge/WoW-3.3.5a%20WotLK-a335ee?style=flat-square)
-![Version](https://img.shields.io/badge/version-0.2.0-6f42c1?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.2.1-6f42c1?style=flat-square)
 
 [Features](#features) • [Installation](#installation) • [Usage](#usage) • [Limitations](#limitations) • [Development](#development)
 
@@ -28,7 +28,7 @@ Skillflint is a small addon for World of Warcraft: Wrath of the Lich King (3.3.5
 ## Usage
 
 1. Open your profession window, so your recipes are read.
-2. Visit the auction house. Prices are searched when you open it.
+2. Visit the auction house. Missing prices, and those older than an hour, are searched when you open it.
 3. Open your bank and guild bank once if you have materials there, and any vendor that sells reagents.
 4. Open the profession window again and follow the panel.
 

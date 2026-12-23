@@ -15,9 +15,12 @@ local ADDON_NAME, ns = ...
 local GOAL = 450
 local BATCH = 10 -- expected skill-ups to shop for: 10 orange, 14 yellow, 40 green crafts
 
+local MAX_AGE = 60 * 60 -- seconds before opening the auction house searches a price again
+
 local db, char
 -- this session only, by itemID: ah = auction lots (see ns.Cost), false if none; vendor = unit price
 local ah, vendor = {}, {}
+local searched = {} -- [itemID] = when ah[itemID] was read
 local guild -- [tab] = { [itemID] = count }, once the guild bank has been opened
 local panel, text
 local dirty
@@ -395,14 +398,15 @@ end
 ---------------------------------------------------------------------------
 -- Auction house search
 ---------------------------------------------------------------------------
--- visit: the auction house was just opened, so what was searched before is searched again
+-- visit: the auction house was just opened, so old prices are searched again too
 local function StartScan(visit)
 	if scan or not AuctionFrame or not AuctionFrame:IsShown() then return end
 	local queue, queued
 	for _, p in pairs(char) do
 		if p.rank < GOAL then
 			for id in pairs(Lists(p).items) do
-				if (visit and not vendor[id]) or not Fresh(id) then
+				local old = visit and not vendor[id] and time() - (searched[id] or 0) >= MAX_AGE
+				if old or not Fresh(id) then
 					queue, queued = queue or {}, queued or {}
 					if not queued[id] then
 						queued[id] = true
@@ -463,7 +467,7 @@ local function ReadResults()
 		lots[3 * i - 2], lots[3 * i - 1], lots[3 * i] = (key - size) / KEY, size, n
 		units = units + size * n
 	end
-	ah[id] = lots[1] and lots or false
+	ah[id], searched[id] = lots[1] and lots or false, time()
 	local msg = ItemName(id) .. ": " .. (lots[1] and units .. " for sale, from " .. Money(lots[1] / lots[2]) .. " each"
 		or "no buyouts on the auction house")
 	if announced[id] ~= msg then
