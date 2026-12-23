@@ -3,7 +3,7 @@
 *Shows the cheapest thing to craft next to level a profession to 450*
 
 ![WoW 3.3.5a (WotLK)](https://img.shields.io/badge/WoW-3.3.5a%20WotLK-a335ee?style=flat-square)
-![Version](https://img.shields.io/badge/version-0.2.1-6f42c1?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.3.0-6f42c1?style=flat-square)
 
 [Features](#features) • [Installation](#installation) • [Usage](#usage) • [Limitations](#limitations) • [Development](#development)
 
@@ -15,7 +15,7 @@ Skillflint is a small addon for World of Warcraft: Wrath of the Lich King (3.3.5
 - **Sub-crafts**: crafts an intermediate material when that is cheaper than buying it
 - **Counts what you own**: materials in your bags, bank and guild bank are valued at what they would sell for
 - **Shopping list**: what to take from the bank and guild bank, and what to buy from the auction house or a vendor
-- **Searches only what matters**: just the items your recipes need are looked up on the auction house
+- **Searches only what matters**: just the items needed by the profession you opened last are looked up on the auction house
 - **Custom skill rates**: set how many points your server gives per skill-up
 - **No dependencies**: fits next to the Blizzard or ElvUI profession window
 
@@ -27,12 +27,18 @@ Skillflint is a small addon for World of Warcraft: Wrath of the Lich King (3.3.5
 
 ## Usage
 
-1. Open your profession window, so your recipes are read.
-2. Visit the auction house. Missing prices, and those older than an hour, are searched when you open it.
+1. Open your profession window, so your recipes are read. Open your other professions too if they can craft materials for it, and the one you are leveling last.
+2. Visit the auction house. Missing prices for the profession you opened last, and those older than an hour, are searched when you open it. Open another profession there to search its prices.
 3. Open your bank and guild bank once if you have materials there, and any vendor that sells reagents.
 4. Open the profession window again and follow the panel.
 
-If your bags hold enough for at least one craft, the panel says what to craft. Otherwise it lists what to grab and buy for a batch: 10 crafts of an orange recipe, 14 of a yellow one, 40 of a green one. Nothing is selected while the auction house is being searched.
+The panel goes through three phases:
+
+1. **Shop**: what to grab and buy for a batch: 10 crafts of an orange recipe, 14 of a yellow one, 40 of a green one. It ends once your bags hold enough for at least one craft.
+2. **Prepare**: the intermediate materials to craft first, if there are any.
+3. **Craft**: the recipe itself, until its materials run out.
+
+Nothing is selected while the auction house is being searched.
 
 | Command | What it does |
 | --- | --- |
@@ -42,12 +48,12 @@ If your bags hold enough for at least one craft, the panel says what to craft. O
 `/skillflint` works the same as `/sf`.
 
 > [!NOTE]
-> Prices are never saved. Visit the auction house again after you log out or `/reload`.
+> Only the skill rate is saved. After you log out or `/reload`, open your profession windows and visit the auction house again; nothing is searched until you have opened one.
 
 ## Limitations
 
 - Only recipes you already know are suggested; the addon does not know what a trainer offers.
-- A cooldown is only visible while it is running, so a ready transmute can be suggested in bulk.
+- A recipe with a cooldown is planned one craft at a time. The cooldowns are those of the 3.3.5 client; a server that changed them is not detected.
 - Guild bank daily withdrawal limits are ignored beyond "none left".
 
 ## Development

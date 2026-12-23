@@ -1,9 +1,28 @@
 -- Planning only: no game API, so test.lua can run it.
 -- The search changes one state in place and undoes it, so trying options makes no garbage.
--- recipe = { name, prof, out = itemID|nil, made = n, chance = 0..1, mats = { { id, count }, ... } }
+-- recipe = { name, prof, out = itemID|nil, made = n, chance = 0..1, mats = { { id, count }, ... },
+--            once = its cooldown|nil: a plan makes one craft per cooldown }
 local _, ns = ...
 
 ns.CHANCE = { optimal = 1, medium = 0.75, easy = 0.25, trivial = 0 } -- orange, yellow, green, grey
+
+-- Recipes with a cooldown, by spell ID, from the 3.3.5 client's Spell.dbc. The same value means a
+-- shared cooldown. The game only tells while one is running.
+ns.ONCE = {
+	[28027] = "sphere", [28028] = "sphere", -- Prismatic, Void
+	[47280] = 47280, -- Brilliant Glass
+	[56005] = 56005, -- Glacial Bag
+	[60893] = 60893, -- Northrend Alchemy Research
+	[61177] = 61177, -- Northrend Inscription Research
+	[61288] = 61288, -- Minor Inscription Research
+	[62242] = 62242, -- Icy Prism
+}
+for _, id in ipairs({ 11479, 11480, 17559, 17560, 17561, 17562, 17563, 17564, 17565, 17566,
+	28566, 28567, 28568, 28569, 28580, 28581, 28582, 28583, 28584, 28585,
+	53771, 53773, 53774, 53775, 53776, 53777, 53779, 53780, 53781, 53782, 53783, 53784, 54020,
+	66658, 66659, 66660, 66662, 66663, 66664 }) do
+	ns.ONCE[id] = "transmute"
+end
 
 local EMPTY = {}
 
@@ -91,6 +110,10 @@ local seen = {} -- items being crafted right now: not crafted again for themselv
 -- st = { used, took, buy, order = recipes in the order first planned, stepTimes = { [recipe] = n }, cost }
 -- limit: give up once the plan costs this much
 local function craft(ctx, st, r, times, limit)
+	if r.once then
+		if times > 1 or st.stepTimes[r.once] then return false end
+		set(st.stepTimes, r.once, true)
+	end
 	local ok = true
 	if r.out then seen[r.out] = true end
 	for _, m in ipairs(r.mats) do

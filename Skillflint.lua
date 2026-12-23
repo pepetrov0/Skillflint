@@ -1,11 +1,12 @@
 --[[ Skillflint - cheapest way to level a profession to 450, WotLK 3.3.5
      A panel beside the profession window says what to buy and craft next,
      using only recipes you know: one recipe at a time, the cheapest per
-     skill point. Craft while the bags allow it; otherwise shop for 10 orange, 14
-     yellow or 40 green crafts. Materials in your bags, bank and guild bank are
+     skill point. Shop for 10 orange, 14 yellow or 40 green crafts, then prepare
+     the intermediate materials, then craft. Materials in your bags, bank and guild bank are
      worth what they would sell for; "Grab" lists what to take out of the bank and
      guild bank. Prices come from the auction house (only the items that matter
-     are searched) and from vendors you have visited. They are kept until you log out or /reload, never saved.
+     are searched) and from vendors you have visited. Only the skill
+     rate is saved: prices and recipes are kept until you log out or /reload.
 
      /sf mult 3   your server gives 3 skill points per skill-up (saved per realm)
      /sf scan   at the auction house, search all prices again
@@ -17,27 +18,32 @@ local BATCH = 10 -- expected skill-ups to shop for: 10 orange, 14 yellow, 40 gre
 
 local MAX_AGE = 60 * 60 -- seconds before opening the auction house searches a price again
 
-local db, char
--- this session only, by itemID: ah = auction lots (see ns.Cost), false if none; vendor = unit price
+local db -- saved: { mult = { [realm] = n } }; everything else is this session only
+local char = {} -- [profession] = { rank, max, recipes = { [name] = recipe } }, once its window was opened
+local last -- the one opened last: the only one whose prices are searched
+local names = {} -- [itemID] = name
+-- by itemID: ah = auction lots (see ns.Cost), false if none; vendor = unit price
 local ah, vendor = {}, {}
 local searched = {} -- [itemID] = when ah[itemID] was read
 local guild -- [tab] = { [itemID] = count }, once the guild bank has been opened
 local panel, text
 local dirty
 local chosen = {} -- [profession] = the selected recipe's name, kept until another is cheaper
+local crafting = {} -- [profession] = the recipe whose materials were all prepared, until they run out
 local announced = {} -- last price message per item, so an unchanged price is not repeated
 local cache = {} -- [profession] = lists derived from the recipes; emptied when a recipe changes
 local subRecipes -- likewise: every known recipe without a cooldown
 local stale = true -- the profession window's recipes need reading again
 local shown -- the text on the panel
-local scan -- the running search: { queue, i, page, lots, sent, waiting }
+local scan -- the running search: { queue, i, page, lots, sent, waiting, last, same }
+local switched -- another profession was opened: search its old prices too
 local EMPTY = {}
 
 local function LinkID(link) return link and tonumber(link:match("item:(%d+)")) end
 
 local function Log(msg) DEFAULT_CHAT_FRAME:AddMessage("|cffd9a441Skillflint|r " .. msg) end
 
-local function ItemName(id) return db.names[id] or GetItemInfo(id) or ("item " .. id) end
+local function ItemName(id) return names[id] or GetItemInfo(id) or ("item " .. id) end
 
 local function Mult() return db.mult[GetRealmName()] or 1 end -- skill points per skill-up
 
@@ -153,7 +159,7 @@ local function ReadRecipes(p, prof)
 				local matName, _, count = GetTradeSkillReagentInfo(i, j)
 				local id = LinkID(GetTradeSkillReagentItemLink(i, j))
 				if id and matName then
-					db.names[id] = matName
+					names[id] = matName
 					ids[j], counts[j] = id, count
 				else
 					complete, cached = false, false -- another update follows
@@ -165,15 +171,14 @@ local function ReadRecipes(p, prof)
 				local out = LinkID(link)
 				local lo, hi = GetTradeSkillNumMade(i)
 				local made = math.max(((lo or 1) + (hi or 1)) / 2, 1)
-				-- shortcut: a cooldown is only visible while running, so a ready transmute
-				-- can be suggested in bulk; needs a list of cooldown spells to fix
+				local recipeLink = GetTradeSkillRecipeLink(i)
+				local once = ns.ONCE[recipeLink and tonumber(recipeLink:match("enchant:(%d+)")) or 0]
 				local cd = GetTradeSkillCooldown(i)
 				local cooldown = cd and cd > 0 or nil
 				local chance = ns.CHANCE[kind]
 				local r = p.recipes[name]
-				if not r then Log("new " .. prof .. " recipe: " .. name) end
 				local sameMats = r and SameMats(r.mats, n)
-				if not (sameMats and r.out == out and r.made == made and r.chance == chance and r.cooldown == cooldown) then
+				if not (sameMats and r.out == out and r.made == made and r.chance == chance and r.cooldown == cooldown and r.once == once) then
 					wipe(cache)
 					subRecipes = nil
 					if not r then
@@ -184,7 +189,7 @@ local function ReadRecipes(p, prof)
 						r.mats = {}
 						for j = 1, n do r.mats[j] = { ids[j], counts[j] } end
 					end
-					r.out, r.made, r.chance, r.cooldown = out, made, chance, cooldown
+					r.out, r.made, r.chance, r.cooldown, r.once = out, made, chance, cooldown, once
 				end
 			end
 		end
@@ -202,6 +207,7 @@ local function ReadTradeSkill()
 		char[prof], stale = p, true
 	end
 	p.rank, p.max = rank, maxRank
+	if p ~= last then last, scan, switched = p, nil, true end
 	if stale then
 		stale = not ReadRecipes(p, prof)
 	end
@@ -239,6 +245,12 @@ local function Plan(p, prof)
 	if not plan then return end
 	chosen[prof] = plan.recipe.name
 	return plan, ns.Pick({ plan.recipe }, SubRecipes(), BATCH, ups, NoBuy, Bags)
+end
+
+-- How many crafts of r the bags hold the materials for as they are, `most` at most
+local function Ready(r, most)
+	for _, m in ipairs(r.mats) do most = math.min(most, math.floor(Bags(m[1]) / m[2])) end
+	return most
 end
 
 -- What the bags still lack, one section per place to get it from
@@ -327,15 +339,22 @@ local function Describe(p, prof)
 
 	local plan, now = Plan(p, prof)
 	if plan then
-		Add("|cffffd100Next:|r " .. (now or plan).times .. "x " .. plan.recipe.name)
+		Add("|cffffd100Next:|r " .. plan.recipe.name)
 		Add("about " .. Money(plan.perUp / Mult()) .. " per skill point")
-		if now then
+		-- once crafting has begun, left-over materials do not send you back to preparing
+		local name, ready = plan.recipe.name, now and Ready(plan.recipe, now.times) or 0
+		local craft = ready > 0 and (ready == now.times or crafting[prof] == name)
+		crafting[prof] = craft and name or nil
+		if craft then
+			Add("\n|cffffd100Craft:|r\n  " .. ready .. "x " .. name)
+		elseif now then
 			wipe(steps)
-			for _, s in ipairs(now.steps) do
+			for i = 1, #now.steps - 1 do -- the last one is the recipe itself
+				local s = now.steps[i]
 				local other = s.recipe.prof ~= prof and (" (" .. s.recipe.prof .. ")") or ""
-				steps[#steps + 1] = "  " .. (#steps + 1) .. ". " .. s.times .. "x " .. s.recipe.name .. other
+				steps[i] = "  " .. i .. ". " .. s.times .. "x " .. s.recipe.name .. other
 			end
-			Section("Craft, in order", steps)
+			Section("Prepare, in order", steps)
 		else
 			for _, s in ipairs(Shopping(plan)) do Section(s.title, s) end
 		end
@@ -398,22 +417,15 @@ end
 ---------------------------------------------------------------------------
 -- Auction house search
 ---------------------------------------------------------------------------
--- visit: the auction house was just opened, so old prices are searched again too
+-- visit: the auction house or another profession was just opened, so old prices are searched again too
 local function StartScan(visit)
-	if scan or not AuctionFrame or not AuctionFrame:IsShown() then return end
-	local queue, queued
-	for _, p in pairs(char) do
-		if p.rank < GOAL then
-			for id in pairs(Lists(p).items) do
-				local old = visit and not vendor[id] and time() - (searched[id] or 0) >= MAX_AGE
-				if old or not Fresh(id) then
-					queue, queued = queue or {}, queued or {}
-					if not queued[id] then
-						queued[id] = true
-						queue[#queue + 1] = id
-					end
-				end
-			end
+	if scan or not last or last.rank >= GOAL or not AuctionFrame or not AuctionFrame:IsShown() then return end
+	local queue
+	for id in pairs(Lists(last).items) do
+		local old = visit and not vendor[id] and time() - (searched[id] or 0) >= MAX_AGE
+		if old or not Fresh(id) then
+			queue = queue or {}
+			queue[#queue + 1] = id
 		end
 	end
 	if not queue then return end
@@ -436,16 +448,28 @@ local function CheaperEach(a, b)
 	return (a - sa) / KEY / sa < (b - sb) / KEY / sb
 end
 
+-- The game sends a page again as seller names load, even after the next page was asked for.
+-- A page that looks like the one before is believed only if it is still there after SAME seconds.
+local SAME = 3
+local rows = {}
 local function ReadResults()
 	if not scan or not scan.waiting then return end
+	scan.same = false
 	local id = scan.queue[scan.i]
 	local wanted = ItemName(id):lower()
 	local count, total = GetNumAuctionItems("list")
 	for i = 1, count do
-		local name = GetAuctionItemInfo("list", i)
+		local name, _, stack, _, _, _, _, _, buyout = GetAuctionItemInfo("list", i)
 		-- a name without the search text means this is still an older result list
 		if not name or not name:lower():find(wanted, 1, true) then return end
+		rows[i] = name .. ":" .. stack .. ":" .. (buyout or 0)
 	end
+	local page = table.concat(rows, "\n", 1, count)
+	if count > 0 and page == scan.last and time() - scan.sent < SAME then
+		scan.same = true
+		return
+	end
+	scan.last = page
 	for i = 1, count do
 		local _, _, stack, _, _, _, _, _, buyout = GetAuctionItemInfo("list", i)
 		if buyout and buyout > 0 and LinkID(GetAuctionItemLink("list", i)) == id then -- bid-only is skipped
@@ -453,7 +477,6 @@ local function ReadResults()
 			scan.lots[key] = (scan.lots[key] or 0) + 1
 		end
 	end
-	-- shortcut: a late re-send of the previous page would be counted twice; compare pages if seen
 	scan.waiting = false
 	if (scan.page + 1) * 50 < total then
 		scan.page = scan.page + 1
@@ -508,10 +531,8 @@ end
 f:SetScript("OnEvent", function(_, event, arg1)
 	if event == "ADDON_LOADED" then
 		if arg1 ~= ADDON_NAME then return end
-		SkillflintDB = SkillflintDB or { names = {} }
-		SkillflintDB.mult = SkillflintDB.mult or {} -- by realm
-		SkillflintCharDB = SkillflintCharDB or {}
-		db, char = SkillflintDB, SkillflintCharDB
+		SkillflintDB = { mult = SkillflintDB and SkillflintDB.mult or {} } -- drops what older versions saved
+		db = SkillflintDB
 	elseif event == "GUILDBANKFRAME_OPENED" then
 		for tab = 1, GetNumGuildBankTabs() do
 			local _, _, viewable = GetGuildBankTabInfo(tab)
@@ -542,12 +563,14 @@ f:SetScript("OnUpdate", function(_, elapsed)
 	wait = wait + elapsed
 	if wait < 0.2 then return end
 	wait = 0
+	if scan and scan.same then ReadResults() end
 	if scan then SendQuery() end
 	ReportGuildBank()
 	if dirty then
 		dirty = false
 		Refresh()
-		StartScan() -- newly seen recipes while the auction house is open
+		StartScan(switched) -- newly seen recipes while the auction house is open
+		switched = nil
 	end
 end)
 

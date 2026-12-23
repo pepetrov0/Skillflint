@@ -63,6 +63,19 @@ p = pick({ shirt }, { bolt }, nil, prices({ [1] = 5 }), function(id) return id =
 	function(id) return id == 2 and 100 or 0 end)
 assert(p.cost == 100 and not p.took[2])
 
+-- a cooldown allows one craft per plan, shared ones together; the rest is bought, or there is no plan
+local bar = r("Bar", 21, 1, { { 20, 1 } })
+bar.once = "transmute"
+assert(pick({ bar }, {}, nil, prices({ [20] = 1 })).times == 1)
+local ring, two = r("Ring", nil, 1, { { 21, 1 } }), r("Two", 22, 1, { { 21, 1 } })
+two.once = "transmute"
+p = pick({ ring }, { bar }, nil, prices({ [20] = 1, [21] = 50 }))
+assert(p.times == 10 and p.buy[21] == 10 and #p.steps == 1)
+assert(pick({ ring }, { bar }, nil, prices({ [20] = 1 })).times == 1)
+assert(not pick({ two }, { bar }, nil, prices({ [20] = 1 })))
+assert(pick({ bar }, {}, nil, prices({ [20] = 1 })).times == 1) -- nothing is left behind
+assert(ns.ONCE[11479] == ns.ONCE[66664] and ns.ONCE[28027] == ns.ONCE[28028] and not ns.ONCE[2329])
+
 -- smoke test: open window -> ask for AH -> search -> recommendation -> hidden at 450
 local logged = {}
 local shown, scripts, rank, label, queried, hidden = {}, {}, 1, "", nil, false
@@ -96,6 +109,7 @@ GetTradeSkillReagentItemLink = function() return "|Hitem:2589:0|h" end
 GetTradeSkillItemLink = function() return "|Hitem:2996:0|h" end
 GetTradeSkillNumMade = function() return 1, 1 end
 GetTradeSkillCooldown = function() end
+GetTradeSkillRecipeLink = function() return "|Henchant:2963|h" end
 local bags, guildCloth = 0, 4
 GetItemCount = function() return bags end
 IsInGuild = function() return true end
@@ -115,7 +129,14 @@ GetAuctionItemLink = function() return "|Hitem:2589:0|h" end
 assert(loadfile("Skillflint.lua"))("Skillflint", ns)
 local function event(...) scripts.OnEvent(nil, ...) end
 local function tick() scripts.OnUpdate(nil, 1) end
+SkillflintDB = { names = { [1] = "Old" }, mult = { R = 1 } } -- as an older version saved it
 event("ADDON_LOADED", "Skillflint")
+-- nothing is searched before a profession was opened this session
+AuctionFrame = frame()
+event("AUCTION_HOUSE_SHOW")
+for _ = 1, 3 do scripts.OnUpdate(nil, 1) end
+assert(not queried and #logged == 0)
+AuctionFrame = nil
 event("TRADE_SKILL_SHOW") tick()
 assert(label:find("Visit the auction house"), label)
 AuctionFrame = frame()
@@ -128,10 +149,11 @@ assert(not label:find("\n\n\n"), label) -- one blank line between blocks
 event("AUCTION_ITEM_LIST_UPDATE") tick()
 assert(not label:find("Searching"), label)
 -- phase 1: target + buy
-assert(label:find("10x Bolt of Linen") and label:find("20x Linen Cloth  200c") and not label:find("Craft"), label)
-assert(SkillflintDB.ah == nil and SkillflintDB.vendor == nil) -- prices are never saved
+assert(label:find("Next:|r Bolt of Linen\n") and label:find("20x Linen Cloth  200c") and not label:find("Craft"), label)
+for k in pairs(SkillflintDB) do assert(k == "mult", k) end -- nothing else is saved
+assert(SkillflintDB.mult.R == 1 and not SkillflintCharDB)
 SlashCmdList.SKILLFLINT("mult 2") tick()
-assert(label:find("10x Bolt of Linen") and label:find("about 10c per skill point"), label)
+assert(label:find("Next:|r Bolt of Linen\n") and label:find("about 10c per skill point"), label)
 event("GUILDBANKFRAME_OPENED") event("GUILDBANKBAGSLOTS_CHANGED") tick()
 assert(not table.concat(logged):find("guild bank tab")) -- waits for the counts to settle
 time = function() return os.time() + 3 end tick() -- the guild cloth is new: picked again
@@ -140,11 +162,11 @@ assert(table.concat(logged):find("guild bank tab 1: 1 kinds"))
 assert(label:find("Grab from guild bank:|r\n  4x Linen Cloth") and label:find("Buy on auction:") and label:find("16x Linen Cloth  "), label)
 -- cloth for one craft is enough to be told to craft
 bags = 2 event("BAG_UPDATE") tick()
-assert(label:find("Next:|r 1x Bolt of Linen") and label:find("1. 1x Bolt of Linen") and not label:find("Grab") and not label:find("Buy"), label)
+assert(label:find("Next:|r Bolt of Linen\n") and label:find("Craft:|r\n  1x Bolt of Linen") and not label:find("Prepare") and not label:find("Grab") and not label:find("Buy"), label)
 guildCloth, bags = 0, 500 event("GUILDBANKBAGSLOTS_CHANGED") tick()
-assert(label:find("1. 10x Bolt of Linen"), label)
+assert(label:find("Craft:|r\n  10x Bolt of Linen"), label)
 bags = 1 event("BAG_UPDATE") tick() -- too little for one craft: shop again
-assert(label:find("Buy on auction:") and label:find("10x Bolt of Linen") and not label:find("Craft"), label)
+assert(label:find("Buy on auction:") and label:find("Next:|r Bolt of Linen\n") and not label:find("Craft"), label)
 -- the 19 missing take five whole stacks of 4: shown at what they really cost
 assert(label:find("19x Linen Cloth  200c\n"), label)
 -- reopening the auction house soon after searches nothing, unless asked to; old prices are searched again
@@ -163,6 +185,22 @@ tick()
 assert(label:find("Searching") and not label:find("Next:") and not label:find("\n\n\n"), label) -- nothing selected mid-scan
 event("AUCTION_ITEM_LIST_UPDATE") tick()
 assert(label:find("Next:") and not label:find("Searching"), label)
+-- a page sent again while the next one is awaited is not counted twice; a truly equal page is, later
+local price, wholeCount = 40, GetNumAuctionItems
+GetNumAuctionItems = function() return 50, 150 end
+GetAuctionItemInfo = function() return "Linen Cloth", nil, 4, 1, 1, 1, 0, 0, price end
+SlashCmdList.SKILLFLINT("scan") tick() tick()
+event("AUCTION_ITEM_LIST_UPDATE") tick() -- page 1; page 2 is asked for
+event("AUCTION_ITEM_LIST_UPDATE") tick() tick() -- page 1 again
+assert(label:find("Searching"), label)
+price = 44
+event("AUCTION_ITEM_LIST_UPDATE") tick() -- page 2; page 3 is asked for
+event("AUCTION_ITEM_LIST_UPDATE") tick() -- equal to page 2
+assert(label:find("Searching"), label)
+time = function() return os.time() + 4 end tick() -- still there: it is page 3
+time = os.time
+assert(not label:find("Searching") and logged[#logged - 1]:find("Linen Cloth: 600 for sale, from 10c each"), logged[#logged - 1])
+price, GetNumAuctionItems = 40, wholeCount
 -- grey ends it
 GetTradeSkillInfo = function() return "Bolt of Linen", "trivial" end
 event("TRADE_SKILL_UPDATE") tick()
@@ -178,7 +216,7 @@ assert(label:find("prices are missing") and not label:find("Next:"), label)
 rank = 450 event("TRADE_SKILL_UPDATE") tick()
 assert(hidden)
 local all = table.concat(logged, "\n")
-assert(all:find("new Tailoring recipe: Bolt of Linen") and all:find("Linen Cloth: 20 for sale, from 10c each") and all:find("guild bank tab 1: 1 kinds"), all)
+assert(all:find("Linen Cloth: 20 for sale, from 10c each") and all:find("guild bank tab 1: 1 kinds"), all)
 GetMerchantNumItems = function() return 1 end
 GetMerchantItemInfo = function() return "Coarse Thread", nil, 10, 1, -1, true end
 GetMerchantItemLink = function() return "|Hitem:2320:0|h" end
@@ -190,4 +228,63 @@ GetMerchantItemInfo = function() return "Weak Flux", nil, 90, 1, -1, true end
 GetMerchantItemLink = function() return "|Hitem:2880:0|h" end
 event("MERCHANT_UPDATE") tick()
 assert(label ~= "")
+-- shop, then prepare the intermediates, then craft until their products run out
+local mats = { { 50, 2 }, { 51, 1 } } -- Bolt from 2 Cloth; Shirt from 1 Bolt
+local held = { [50] = 0, [51] = 0 }
+GetItemCount = function(id) return held[id] or 0 end
+GetNumTradeSkills = function() return 2 end
+GetTradeSkillInfo = function(i) if i == 1 then return "Bolt", "trivial" end return "Shirt", "optimal" end
+GetTradeSkillReagentInfo = function(i) return i == 1 and "Cloth" or "Bolt", nil, mats[i][2] end
+GetTradeSkillReagentItemLink = function(i) return "|Hitem:" .. mats[i][1] .. ":0|h" end
+GetTradeSkillItemLink = function(i) return "|Hitem:" .. 50 + i .. ":0|h" end
+GetTradeSkillLine = function() return "Leatherworking", 1, 450 end
+GetMerchantNumItems = function() return 2 end
+GetMerchantItemInfo = function(i) return "x", nil, i == 1 and 1 or 100, 1, -1, true end
+GetMerchantItemLink = function(i) return "|Hitem:" .. 49 + i .. ":0|h" end
+event("MERCHANT_SHOW") event("TRADE_SKILL_UPDATE") tick()
+assert(label:find("Next:|r Shirt\n") and label:find("20x Cloth") and not label:find("Prepare") and not label:find("Craft"), label)
+held[50] = 20 event("BAG_UPDATE") tick()
+assert(label:find("Prepare, in order:|r\n  1. 10x Bolt") and not label:find("Craft") and not label:find("Buy"), label)
+held[50], held[51] = 10, 5 event("BAG_UPDATE") tick()
+assert(label:find("1. 5x Bolt") and not label:find("Craft"), label)
+held[50], held[51] = 4, 10 event("BAG_UPDATE") tick()
+assert(label:find("Craft:|r\n  10x Shirt") and not label:find("Prepare"), label)
+held[51] = 9 event("BAG_UPDATE") tick() -- cloth is left over, but crafting goes on
+assert(label:find("Craft:|r\n  9x Shirt") and not label:find("Prepare"), label)
+held[51] = 0 event("BAG_UPDATE") tick()
+assert(label:find("1. 2x Bolt") and not label:find("Craft"), label)
+-- the cooldown is known from the recipe, before it ever runs
+GetTradeSkillRecipeLink = function(i) return i == 2 and "|Henchant:47280|h" or nil end
+held[50] = 20 event("TRADE_SKILL_UPDATE") tick()
+assert(label:find("1. 1x Bolt"), label)
+-- only the profession opened last is searched; opening another one mid-search switches to it
+local prof, mat = "Alchemy", 60
+GetTradeSkillLine = function() return prof, 1, 450 end
+GetNumTradeSkills = function() return 1 end
+GetTradeSkillInfo = function() return prof .. " thing", "optimal" end
+GetTradeSkillReagentInfo = function() return prof .. " mat", nil, 1 end
+GetTradeSkillReagentItemLink = function() return "|Hitem:" .. mat .. ":0|h" end
+GetTradeSkillItemLink = function() return "|Hitem:" .. mat + 1 .. ":0|h" end
+AuctionFrame = nil
+event("TRADE_SKILL_SHOW") tick()
+prof, mat = "Cooking", 70
+event("TRADE_SKILL_SHOW") tick()
+AuctionFrame, queried = frame(), nil
+event("AUCTION_HOUSE_SHOW") tick() tick()
+assert(queried == "Cooking mat" and label:find("1 / 1"), label)
+prof, mat = "Alchemy", 60
+event("TRADE_SKILL_SHOW") tick() tick()
+assert(queried == "Alchemy mat" and label:find("1 / 1"), label)
+GetNumAuctionItems = function() return 0, 0 end
+queried = nil event("AUCTION_ITEM_LIST_UPDATE") tick() tick()
+assert(not queried and not label:find("Searching"), label) -- Cooking's price is still missing, but not searched
+-- back to a profession whose prices are old: searched again
+time = function() return os.time() + 60 * 60 end
+prof, mat = "Cooking", 70
+event("TRADE_SKILL_SHOW") tick() tick()
+event("AUCTION_ITEM_LIST_UPDATE") tick() queried = nil
+prof, mat = "Alchemy", 60
+event("TRADE_SKILL_SHOW") tick() tick()
+assert(queried == "Alchemy mat", queried)
+time = os.time
 print("ok")
