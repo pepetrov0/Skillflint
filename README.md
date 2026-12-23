@@ -3,7 +3,7 @@
 *Shows the cheapest thing to craft next to level a profession to 450*
 
 ![WoW 3.3.5a (WotLK)](https://img.shields.io/badge/WoW-3.3.5a%20WotLK-a335ee?style=flat-square)
-![Version](https://img.shields.io/badge/version-0.3.0-6f42c1?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.3.1-6f42c1?style=flat-square)
 
 [Features](#features) • [Installation](#installation) • [Usage](#usage) • [Limitations](#limitations) • [Development](#development)
 
@@ -65,3 +65,7 @@ lua5.1 test.lua
 ```
 
 It prints `ok` when everything passes.
+
+## License
+
+[MIT](LICENSE)
