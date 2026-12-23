@@ -2,7 +2,7 @@
 ## Title: Skillflint
 ## Notes: Shows the cheapest thing to craft next to level a profession to 450. /sf
 ## Author: Petar Petrov
-## Version: 0.1.0
+## Version: 0.2.0
 ## SavedVariables: SkillflintDB
 ## SavedVariablesPerCharacter: SkillflintCharDB
 

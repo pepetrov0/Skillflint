@@ -9,11 +9,11 @@ local EMPTY = {}
 
 -- Cost of getting n units. lots = flat { buyout, stack size, how many auctions, ... },
 -- cheapest per unit first; vendor = unit price with unlimited supply, or nil.
--- Returns copper, the units actually received (stacks can't be split) and how many of those are the
+-- Returns copper (stacks can't be split, so it may pay for more than n) and how many units are the
 -- vendor's, or nil if too few are for sale.
 -- shortcut: greedy with a "one last stack" check, not an exact knapsack
 function ns.Cost(lots, vendor, n)
-	local best, got
+	local best
 	local spent, have = 0, 0
 	for i = 1, lots and #lots or 0, 3 do
 		local price, size, count = lots[i], lots[i + 1], lots[i + 2]
@@ -23,7 +23,7 @@ function ns.Cost(lots, vendor, n)
 			local k = math.min(count, math.floor((n - have - 1) / size))
 			if k > 0 then spent, have, count = spent + k * price, have + k * size, count - k end
 			if count > 0 and size >= n - have then
-				if not best or spent + price < best then best, got = spent + price, have + size end
+				if not best or spent + price < best then best = spent + price end
 				-- a stack bigger than what is needed is only ever the last one
 				if size == n - have then spent, have = spent + price, have + size end
 			end
@@ -31,13 +31,13 @@ function ns.Cost(lots, vendor, n)
 	end
 	local sold = 0
 	if have >= n then
-		if not best or spent < best then best, got = spent, have end
+		if not best or spent < best then best = spent end
 	elseif vendor then
 		local cost = spent + (n - have) * vendor
-		if not best or cost < best then best, got, sold = cost, n, n - have end
+		if not best or cost < best then best, sold = cost, n - have end
 	end
 	if not best then return end
-	return best, got, sold
+	return best, sold
 end
 
 -- Undo journal: every change to the planning state goes through set().
@@ -84,14 +84,21 @@ local function redo(saved)
 end
 
 local acquire
+local seen = {} -- items being crafted right now: not crafted again for themselves
 
 -- ctx = { makers = { [itemID] = { recipe, ... } }, cost = fn(id, n) -> copper|nil, have = fn(id) -> count,
 --         value = fn(id) -> what selling one owned unit would fetch }
--- st = { used, took, buy, order = recipes in the order first planned, stepTimes = { [recipe] = n }, cost, value }
-local function craft(ctx, st, r, times, seen)
+-- st = { used, took, buy, order = recipes in the order first planned, stepTimes = { [recipe] = n }, cost }
+-- limit: give up once the plan costs this much
+local function craft(ctx, st, r, times, limit)
+	local ok = true
+	if r.out then seen[r.out] = true end
 	for _, m in ipairs(r.mats) do
-		if not acquire(ctx, st, m[1], m[2] * times, seen) then return false end
+		ok = acquire(ctx, st, m[1], m[2] * times) and not (limit and st.cost >= limit)
+		if not ok then break end
 	end
+	if r.out then seen[r.out] = nil end
+	if not ok then return false end
 	local planned = st.stepTimes[r]
 	if not planned then set(st.order, #st.order + 1, r) end
 	set(st.stepTimes, r, (planned or 0) + times)
@@ -99,7 +106,7 @@ local function craft(ctx, st, r, times, seen)
 end
 
 -- n new units, bought or crafted, whichever is cheaper
-local function obtain(ctx, st, id, n, seen)
+local function obtain(ctx, st, id, n)
 	local mark, best, saved = top, nil, nil
 	-- priced together with what the plan already buys: the cheap auctions are gone by then
 	local bought = st.buy[id] or 0
@@ -111,33 +118,30 @@ local function obtain(ctx, st, id, n, seen)
 		undo(mark)
 	end
 	if not seen[id] then
-		seen[id] = true
 		for _, r in ipairs(ctx.makers[id] or EMPTY) do
 			local times = math.ceil(n / r.made)
-			if craft(ctx, st, r, times, seen) and (not best or st.cost < best) then
+			if craft(ctx, st, r, times, best) and (not best or st.cost < best) then
 				set(st.used, id, (st.used[id] or 0) - (times * r.made - n))
 				best, saved = st.cost, keep(mark, saved)
 			end
 			undo(mark)
 		end
-		seen[id] = nil
 	end
 	if not best then return false end
 	redo(saved)
 	return true
 end
 
-local function takeOwned(ctx, st, id, n, owned, used, value, seen)
+local function takeOwned(ctx, st, id, n, owned, used, value)
 	set(st.used, id, used + owned)
 	set(st.took, id, (st.took[id] or 0) + owned)
 	set(st, "cost", st.cost + value)
-	set(st, "value", st.value + value)
-	return n == owned or obtain(ctx, st, id, n - owned, seen)
+	return n == owned or obtain(ctx, st, id, n - owned)
 end
 
 -- n units the cheapest way. Using an owned one gives up what it would sell for, so it competes
 -- with getting a new one. Left-overs of earlier sub-crafts are free.
-function acquire(ctx, st, id, n, seen)
+function acquire(ctx, st, id, n)
 	local used = st.used[id] or 0 -- negative: left over
 	local spare = math.min(n, math.max(-used, 0))
 	used, n = used + spare, n - spare
@@ -145,13 +149,13 @@ function acquire(ctx, st, id, n, seen)
 	if n == 0 then return true end
 
 	local owned = math.min(n, math.max(ctx.have(id) - used, 0))
-	if owned == 0 then return obtain(ctx, st, id, n, seen) end
+	if owned == 0 then return obtain(ctx, st, id, n) end
 	local value = owned * (ctx.value and ctx.value(id) or 0)
-	if value <= 0 then return takeOwned(ctx, st, id, n, owned, used, value, seen) end
+	if value <= 0 then return takeOwned(ctx, st, id, n, owned, used, value) end
 	local mark, mine, saved = top, nil, nil
-	if takeOwned(ctx, st, id, n, owned, used, value, seen) then mine, saved = st.cost, keep(mark) end
+	if takeOwned(ctx, st, id, n, owned, used, value) then mine, saved = st.cost, keep(mark) end
 	undo(mark)
-	if obtain(ctx, st, id, n, seen) then
+	if obtain(ctx, st, id, n) then
 		if not mine or st.cost < mine then
 			if saved then pool[#pool + 1] = saved end
 			return true
@@ -163,7 +167,10 @@ function acquire(ctx, st, id, n, seen)
 	return true
 end
 
-local function makers(subRecipes)
+-- { [itemID] = { recipe, ... } }, remembered for the last list: pass a new one when a recipe changes
+local lastSubs, lastMakers
+function ns.Makers(subRecipes)
+	if subRecipes == lastSubs then return lastMakers end
 	local t = {}
 	for _, r in ipairs(subRecipes) do
 		if r.out then
@@ -171,19 +178,19 @@ local function makers(subRecipes)
 			table.insert(t[r.out], r)
 		end
 	end
+	lastSubs, lastMakers = subRecipes, t
 	return t
 end
 
 -- Every item whose price matters for leveling with `recipes`, nested ones included.
-function ns.Items(recipes, subRecipes, out)
-	local by = makers(subRecipes)
-	out = out or {}
+function ns.Items(recipes, subRecipes)
+	local by, out = ns.Makers(subRecipes), {}
 	local function add(r)
 		for _, m in ipairs(r.mats) do
 			local id = m[1]
 			if not out[id] then
 				out[id] = true
-				for _, sub in ipairs(by[id] or {}) do add(sub) end
+				for _, sub in ipairs(by[id] or EMPTY) do add(sub) end
 			end
 		end
 	end
@@ -210,46 +217,43 @@ local function ordered(order, times)
 	return out
 end
 
--- the recipes tried, four slots each: recipe, crafts, chance, cost per expected skill-up
-local options, seen = {}, {}
+-- the recipes tried, three slots each: recipe, crafts, cost per expected skill-up
+local options = {}
 
 -- The recipe with the lowest cost per expected skill-up, planned as one batch of crafts expected
--- to give `batch` skill-ups (so more crafts the lower the chance; fewer if `ups` or supply run out). Within 5% the surer recipe wins.
+-- to give `batch` skill-ups (so more crafts the lower the chance; fewer if `ups` or supply run
+-- out). Within 5% the surer recipe wins.
 -- `current` (a recipe name) is kept unless the other one really is cheaper.
--- Returns { recipe, times, steps, buy, took = owned used, value = their sale value,
--- cost = gold to spend + value, perUp }.
+-- Returns { recipe, times, steps, buy, took = owned used,
+-- cost = gold to spend + what the owned ones would sell for, perUp }.
 function ns.Pick(recipes, subRecipes, batch, ups, cost, have, value, current)
-	local ctx = { makers = makers(subRecipes), cost = cost, have = have, value = value }
-	local st = { used = {}, took = {}, buy = {}, order = {}, stepTimes = {}, cost = 0, value = 0 }
+	local ctx = { makers = ns.Makers(subRecipes), cost = cost, have = have, value = value }
+	local st = { used = {}, took = {}, buy = {}, order = {}, stepTimes = {}, cost = 0 }
 	local count, min, kept = 0, nil, nil
 	for _, r in ipairs(recipes) do
 		if r.chance > 0 then
-			if r.out then seen[r.out] = true end
 			for k = math.ceil(math.min(batch, ups) / r.chance), 1, -1 do
-				local ok = craft(ctx, st, r, k, seen)
+				local ok = craft(ctx, st, r, k)
 				local per = st.cost / (k * r.chance)
 				undo(0)
 				if ok then
-					options[count + 1], options[count + 2], options[count + 3], options[count + 4] = r, k, r.chance, per
+					options[count + 1], options[count + 2], options[count + 3] = r, k, per
 					if r.name == current then kept = count + 1 end
-					count = count + 4
+					count = count + 3
 					if not min or per < min then min = per end
 					break
 				end
 			end
-			if r.out then seen[r.out] = nil end
 		end
 	end
 	local pick
-	for i = 1, count, 4 do
-		if options[i + 3] <= min * 1.05 and (not pick or options[i + 2] > options[pick + 2]) then pick = i end
+	for i = 1, count, 3 do
+		if options[i + 2] <= min * 1.05 and (not pick or options[i].chance > options[pick].chance) then pick = i end
 	end
 	if not pick then return end
-	if kept and options[kept + 3] <= options[pick + 3] then pick = kept end
-	local recipe, times, per = options[pick], options[pick + 1], options[pick + 3]
-	if recipe.out then seen[recipe.out] = true end
-	craft(ctx, st, recipe, times, seen) -- again, this time to stay
-	if recipe.out then seen[recipe.out] = nil end
+	if kept and options[kept + 2] <= options[pick + 2] then pick = kept end
+	local recipe, times, per = options[pick], options[pick + 1], options[pick + 2]
+	craft(ctx, st, recipe, times) -- again, this time to stay
 	forget()
 	for i = #options, 1, -1 do options[i] = nil end
 	st.recipe, st.times, st.perUp = recipe, times, per

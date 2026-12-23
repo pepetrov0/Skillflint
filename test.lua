@@ -13,11 +13,10 @@ local function prices(t) return function(id, n) return t[id] and t[id] * n end e
 local lots = { 50, 5, 1,  400, 20, 1,  100, 1, 3 } -- buyout, stack, count
 assert(ns.Cost(lots, nil, 5) == 50)
 assert(ns.Cost(lots, nil, 7) == 250)
-local c, got = ns.Cost(lots, nil, 12)
-assert(c == 450 and got == 25)
+assert(ns.Cost(lots, nil, 12) == 450)
 assert(not ns.Cost(lots, nil, 99))
 assert(ns.Cost(lots, 30, 12) == 50 + 7 * 30)
-assert(select(3, ns.Cost(lots, 30, 12)) == 7 and select(3, ns.Cost(lots, nil, 5)) == 0)
+assert(select(2, ns.Cost(lots, 30, 12)) == 7 and select(2, ns.Cost(lots, nil, 5)) == 0)
 assert(ns.Cost(false, 3, 4) == 12 and not ns.Cost(false, nil, 1))
 local function pick(recipes, subs, ups, cost, have, value, current)
 	return ns.Pick(recipes, subs, 10, ups or 450, cost, have or none, value, current)
@@ -47,7 +46,6 @@ assert(pick({ a, b }, {}, nil, prices({ [7] = 100, [8] = 103 })).recipe == a)
 assert(pick({ a, b }, {}, nil, prices({ [7] = 100, [8] = 103 }), none, nil, "B").recipe == a)
 -- unbuyable material, and a cycle, give no plan rather than a hang
 assert(not pick({ shirt }, { bolt, r("Back", 1, 0, { { 2, 1 } }) }, nil, prices({})))
-assert(ns.Items({ shirt }, { bolt })[1])
 -- grey recipes are searched only for what feeds a coloured one
 local grey = r("Grey", 9, 0, { { 90, 1 } })
 assert(not ns.Items({ grey, shirt }, { grey, bolt, shirt })[90])
@@ -56,10 +54,10 @@ assert(ns.Items({ shirt }, { bolt })[1] and bolt.chance == 0)
 -- owned materials weigh in at their sale value: using A's costs 90 a craft, buying B's costs 50
 local one = function(id) return id == 7 and 100 or 0 end
 p = pick({ a, b }, {}, nil, prices({ [7] = 100, [8] = 50 }), one, function(id) return id == 7 and 90 or 0 end)
-assert(p.recipe == b and p.cost == 500 and p.value == 0)
+assert(p.recipe == b and p.cost == 500)
 -- cheap enough to use
 p = pick({ a, b }, {}, nil, prices({ [7] = 100, [8] = 50 }), one, function() return 10 end)
-assert(p.recipe == a and p.cost == 100 and p.value == 100 and p.took[7] == 10)
+assert(p.recipe == a and p.cost == 100 and p.took[7] == 10)
 -- an owned intermediate worth more than making a new one is left to be sold
 p = pick({ shirt }, { bolt }, nil, prices({ [1] = 5 }), function(id) return id == 2 and 10 or 0 end,
 	function(id) return id == 2 and 100 or 0 end)
@@ -147,6 +145,8 @@ guildCloth, bags = 0, 500 event("GUILDBANKBAGSLOTS_CHANGED") tick()
 assert(label:find("1. 10x Bolt of Linen"), label)
 bags = 1 event("BAG_UPDATE") tick() -- too little for one craft: shop again
 assert(label:find("Buy on auction:") and label:find("10x Bolt of Linen") and not label:find("Craft"), label)
+-- the 19 missing take five whole stacks of 4: shown at what they really cost
+assert(label:find("19x Linen Cloth  200c\n"), label)
 -- every auction house visit searches again; the progress is added under the plan
 queried = nil
 event("AUCTION_HOUSE_CLOSED") event("AUCTION_HOUSE_SHOW") tick()
