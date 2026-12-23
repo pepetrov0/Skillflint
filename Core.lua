@@ -87,14 +87,14 @@ local acquire
 
 -- ctx = { makers = { [itemID] = { recipe, ... } }, cost = fn(id, n) -> copper|nil, have = fn(id) -> count,
 --         value = fn(id) -> what selling one owned unit would fetch }
--- st = { used, took, buy, order = recipes in the order first planned, times = { [recipe] = n }, cost, value }
+-- st = { used, took, buy, order = recipes in the order first planned, stepTimes = { [recipe] = n }, cost, value }
 local function craft(ctx, st, r, times, seen)
 	for _, m in ipairs(r.mats) do
 		if not acquire(ctx, st, m[1], m[2] * times, seen) then return false end
 	end
-	local planned = st.times[r]
+	local planned = st.stepTimes[r]
 	if not planned then set(st.order, #st.order + 1, r) end
-	set(st.times, r, (planned or 0) + times)
+	set(st.stepTimes, r, (planned or 0) + times)
 	return true
 end
 
@@ -210,73 +210,50 @@ local function ordered(order, times)
 	return out
 end
 
--- the options of one round, four slots each: recipe, crafts, expected skill-ups, cost per skill-up
+-- the recipes tried, four slots each: recipe, crafts, chance, cost per expected skill-up
 local options, seen = {}, {}
 
--- Cheapest way to gain `points` skill, mixing recipes: repeatedly take the crafts with the lowest
--- cost per expected point on top of what is already planned, so cheap auctions are used up first.
--- Within 5% the surer recipe wins: fewer crafts, so faster. mult = points per skill-up.
--- Returns { mains = { { recipe, times } }, steps, buy, took = owned used, value = their sale value,
--- cost = gold to spend + value, points (less if supply runs out), perPoint }.
-function ns.Best(recipes, subRecipes, points, cost, have, mult, value)
-	mult = mult or 1
+-- The recipe with the lowest cost per expected skill-up, planned as one batch of crafts expected
+-- to give `batch` skill-ups (so more crafts the lower the chance; fewer if `ups` or supply run out). Within 5% the surer recipe wins.
+-- `current` (a recipe name) is kept unless the other one really is cheaper.
+-- Returns { recipe, times, steps, buy, took = owned used, value = their sale value,
+-- cost = gold to spend + value, perUp }.
+function ns.Pick(recipes, subRecipes, batch, ups, cost, have, value, current)
 	local ctx = { makers = makers(subRecipes), cost = cost, have = have, value = value }
-	local ups = math.ceil(points / mult)
-	local st = { used = {}, took = {}, buy = {}, order = {}, times = {}, cost = 0, value = 0 }
-	local mains, progress = {}, 0
-	while progress < ups do
-		local count, min = 0, nil
-		for _, r in ipairs(recipes) do
-			if r.chance > 0 then
-				if r.out then seen[r.out] = true end
-				local max = math.ceil((ups - progress) / r.chance)
-				local k = 1
-				while k do -- 1, 2, 4, ... max: a few sizes, so a big stack is not judged by one craft
-					local before = st.cost
-					local ok = craft(ctx, st, r, k, seen)
-					local after = st.cost
-					undo(0)
-					if not ok then break end
-					local gain = math.min(k * r.chance, ups - progress)
-					local per = (after - before) / gain
-					options[count + 1], options[count + 2], options[count + 3], options[count + 4] = r, k, gain, per
+	local st = { used = {}, took = {}, buy = {}, order = {}, stepTimes = {}, cost = 0, value = 0 }
+	local count, min, kept = 0, nil, nil
+	for _, r in ipairs(recipes) do
+		if r.chance > 0 then
+			if r.out then seen[r.out] = true end
+			for k = math.ceil(math.min(batch, ups) / r.chance), 1, -1 do
+				local ok = craft(ctx, st, r, k, seen)
+				local per = st.cost / (k * r.chance)
+				undo(0)
+				if ok then
+					options[count + 1], options[count + 2], options[count + 3], options[count + 4] = r, k, r.chance, per
+					if r.name == current then kept = count + 1 end
 					count = count + 4
 					if not min or per < min then min = per end
-					k = k < max and math.min(k * 2, max) or nil
+					break
 				end
-				if r.out then seen[r.out] = nil end
 			end
+			if r.out then seen[r.out] = nil end
 		end
-		local pick, pickGain
-		for i = 1, count, 4 do
-			local r, gain = options[i], options[i + 2]
-			if options[i + 3] <= min * 1.05 and (not pick or r.chance > options[pick].chance
-				or (r.chance == options[pick].chance and gain > pickGain)) then
-				pick, pickGain = i, gain
-			end
-		end
-		if not pick then break end
-		local recipe, times = options[pick], options[pick + 1]
-		if recipe.out then seen[recipe.out] = true end
-		craft(ctx, st, recipe, times, seen) -- again, this time to stay
-		if recipe.out then seen[recipe.out] = nil end
-		forget()
-		progress = progress + pickGain
-		local main
-		for _, m in ipairs(mains) do
-			if m.recipe == recipe then main = m end
-		end
-		if not main then
-			main = { recipe = recipe, times = 0 }
-			mains[#mains + 1] = main
-		end
-		main.times = main.times + times
 	end
+	local pick
+	for i = 1, count, 4 do
+		if options[i + 3] <= min * 1.05 and (not pick or options[i + 2] > options[pick + 2]) then pick = i end
+	end
+	if not pick then return end
+	if kept and options[kept + 3] <= options[pick + 3] then pick = kept end
+	local recipe, times, per = options[pick], options[pick + 1], options[pick + 3]
+	if recipe.out then seen[recipe.out] = true end
+	craft(ctx, st, recipe, times, seen) -- again, this time to stay
+	if recipe.out then seen[recipe.out] = nil end
+	forget()
 	for i = #options, 1, -1 do options[i] = nil end
-	if progress == 0 then return end
-	st.mains, st.steps = mains, ordered(st.order, st.times)
-	st.used, st.order, st.times = nil, nil, nil
-	st.points = math.min(math.floor(progress * mult), points)
-	st.perPoint = st.cost / (progress * mult)
+	st.recipe, st.times, st.perUp = recipe, times, per
+	st.steps = ordered(st.order, st.stepTimes)
+	st.used, st.order, st.stepTimes = nil, nil, nil
 	return st
 end

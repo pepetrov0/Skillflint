@@ -1,17 +1,19 @@
 --[[ Skillflint - cheapest way to level a profession to 450, WotLK 3.3.5
      A panel beside the profession window says what to buy and craft next,
-     using only recipes you know. Materials in your bags, bank and guild bank are
+     using only recipes you know: one recipe at a time, the cheapest per
+     skill point. Craft while the bags allow it; otherwise shop for 10 orange, 14
+     yellow or 40 green crafts. Materials in your bags, bank and guild bank are
      worth what they would sell for; "Grab" lists what to take out of the bank and guild bank. Prices come from the auction house (only the
      items that matter are searched) and from vendors you have visited. They are
      kept until you log out or /reload, never saved.
 
      /sf mult 3   your server gives 3 skill points per skill-up (saved per realm)
-     /sf scan   at the auction house, search all prices again and pick a new target
+     /sf scan   at the auction house, search all prices again
 ]]
 
 local ADDON_NAME, ns = ...
 local GOAL = 450
-local STEP = 10 -- skill points per target
+local BATCH = 10 -- expected skill-ups to shop for: 10 orange, 14 yellow, 40 green crafts
 
 local db, char
 -- this session only, by itemID: ah = auction lots (see ns.Cost), false if none; vendor = unit price
@@ -19,8 +21,7 @@ local ah, vendor = {}, {}
 local guild -- [tab] = { [itemID] = count }, once the guild bank has been opened
 local panel, text
 local dirty
-local active = {} -- [profession] = the locked target
-local lastCraft
+local chosen = {} -- [profession] = the selected recipe's name, kept until another is cheaper
 local announced = {} -- last price message per item, so an unchanged price is not repeated
 local cache = {} -- [profession] = lists derived from the recipes; emptied when a recipe changes
 local subRecipes -- likewise: every known recipe without a cooldown
@@ -168,17 +169,6 @@ local function ReadRecipes(p, prof)
 				local chance = ns.CHANCE[kind]
 				local r = p.recipes[name]
 				if not r then Log("new " .. prof .. " recipe: " .. name) end
-				-- anything that may open a cheaper way picks the target again
-				if not r or (r.cooldown and not cooldown) then active = {} end
-				-- colours only get worse, so they matter only to the target using that recipe,
-				-- and never interrupt crafting (grey does, see Finished)
-				if r and r.chance ~= chance then
-					for other, t in pairs(active) do
-						for _, m in ipairs(t.plan.mains) do
-							if not t.crafting and m.recipe.name == name then active[other] = nil end
-						end
-					end
-				end
 				local sameMats = r and SameMats(r.mats, n)
 				if not (sameMats and r.out == out and r.made == made and r.chance == chance and r.cooldown == cooldown) then
 					wipe(cache)
@@ -208,7 +198,6 @@ local function ReadTradeSkill()
 		p = { recipes = {} }
 		char[prof], stale = p, true
 	end
-	if p.max ~= maxRank then active = {} end
 	p.rank, p.max = rank, maxRank
 	if stale then
 		stale = not ReadRecipes(p, prof)
@@ -222,9 +211,9 @@ end
 local scan -- { queue, i, total, page, best, sent, waiting }
 
 ---------------------------------------------------------------------------
--- Target: locked until crafted, so buying and grabbing don't move the goal
+-- Plan: picked afresh on every refresh
 ---------------------------------------------------------------------------
--- What the remaining steps take from outside, sub-crafts counted (steps are makers first).
+-- What the steps take from outside, sub-crafts counted (steps are makers first).
 local need, leftover = {}, {}
 local function Needs(steps)
 	wipe(need)
@@ -242,77 +231,16 @@ local function Needs(steps)
 	return need
 end
 
-local function CanCraft(r)
-	for _, m in ipairs(r.mats) do
-		if Bags(m[1]) < m[2] then return false end
-	end
-	return true
-end
+local function NoBuy() end
 
-local function Step(t, name)
-	for _, s in ipairs(t.plan.steps) do
-		if s.recipe.name == name then return s end
-	end
-end
-
--- materials turned up that the plan neither had nor asked for: loot, mail, the guild bank
-local function Gained(t)
-	for id, limit in pairs(t.limit) do
-		if Have(id) > limit or Guild(id) > t.guild[id] then
-			-- only if it lasts: moving a stack can show it in two places for a moment
-			t.gained = t.gained or time()
-			if time() - t.gained >= 2 then return true end
-			dirty = true
-			return false
-		end
-	end
-	t.gained = nil
-	return false
-end
-
--- done, or nothing left that the bags allow
-local function Finished(p, t)
-	local left = false
-	for _, m in ipairs(t.plan.mains) do
-		if Step(t, m.recipe.name).times > 0 then
-			local now = p.recipes[m.recipe.name]
-			if now and now.chance == 0 then return true end -- grey
-			left = true
-		end
-	end
-	if not left then return true end
-	if not t.crafting then return p.rank >= t.goal end
-	for _, s in ipairs(t.plan.steps) do
-		if s.times > 0 and CanCraft(s.recipe) then return false end
-	end
-	if lastCraft and time() - lastCraft < 2 then -- the last craft may not be in the bags yet
-		dirty = true
-		return false
-	end
-	return true
-end
-
-local function NewTarget(p)
-	local points = math.min(STEP, p.max - p.rank, GOAL - p.rank)
-	local lists, subs = Lists(p), SubRecipes()
-	local plan = ns.Best(lists.recipes, subs, points, Cost, Have, db.mult[GetRealmName()], SellValue)
+-- returns what to shop for (a batch of the cheapest recipe) and, if the bags allow at least
+-- one craft of it, what to craft now
+local function Plan(p, prof)
+	local ups = math.ceil((math.min(p.max, GOAL) - p.rank) / (db.mult[GetRealmName()] or 1))
+	local plan = ns.Pick(Lists(p).recipes, SubRecipes(), BATCH, ups, Cost, Have, SellValue, chosen[prof])
 	if not plan then return end
-	local t = { plan = plan, goal = p.rank + plan.points, perPoint = plan.cost / plan.points, grab = {} }
-	for id, n in pairs(plan.took) do
-		t.grab[id] = { n = math.max(n - Bags(id), 0), stored = Bank(id) + Guild(id) }
-	end
-	-- the most of each material that following the plan can leave you owning
-	t.limit, t.guild = {}, {}
-	for id in pairs(lists.items) do
-		local bought = plan.buy[id] and select(2, Cost(id, plan.buy[id])) or 0
-		t.limit[id], t.guild[id] = Have(id) + bought, Guild(id)
-	end
-	for _, s in ipairs(plan.steps) do
-		local out = s.recipe.out
-		-- made is the average, so twice it covers a lucky craft
-		if out and t.limit[out] then t.limit[out] = t.limit[out] + math.ceil(s.times * s.recipe.made * 2) end
-	end
-	return t
+	chosen[prof] = plan.recipe.name
+	return plan, ns.Pick({ plan.recipe }, SubRecipes(), BATCH, ups, NoBuy, Bags)
 end
 
 -- What the bags still lack, one section per place to get it from
@@ -336,22 +264,21 @@ local function Grab(section, n, id, stored)
 	return math.max(take, 0)
 end
 
-local function Shopping(t)
+local function Shopping(plan)
 	for _, s in ipairs(sections) do
 		for i = #s, 1, -1 do s[i] = nil end
 	end
 	auction.total, merchant.total = 0, 0
-	for id, wanted in pairs(Needs(t.plan.steps)) do
+	for id, wanted in pairs(Needs(plan.steps)) do
 		local missing = wanted - Bags(id)
-		local g = t.grab[id]
-		if missing > 0 and g then -- only as many as the plan takes from storage
-			local n = math.min(missing, math.max(g.n - (g.stored - Bank(id) - Guild(id)), 0))
+		local n = math.max((plan.took[id] or 0) - Bags(id), 0) -- what the plan takes from storage
+		if n > 0 then
 			local fromBank = Grab(bank, n, id, Bank(id))
 			missing = missing - fromBank - Grab(guildBank, n - fromBank, id, Guild(id))
 		end
 		if missing > 0 then
 			-- priced as the last ones of the planned amount: the cheap auctions are bought first
-			local planned = math.max(t.plan.buy[id] or 0, missing)
+			local planned = math.max(plan.buy[id] or 0, missing)
 			local cost, got, sold = Cost(id, planned)
 			if cost and planned > missing then
 				local before, _, soldBefore = Cost(id, planned - missing)
@@ -371,7 +298,7 @@ local function Shopping(t)
 	return sections
 end
 
-local out, unlisted, upNext, steps = {}, {}, {}, {} -- the panel text, reused
+local out, unlisted, steps = {}, {}, {} -- the panel text, reused
 
 local function Add(s) out[#out + 1] = s end
 
@@ -397,45 +324,27 @@ local function Describe(p, prof)
 		end
 	end
 
-	local t = active[prof]
-	if t and (Finished(p, t) or Gained(t)) then t = nil end
-	if not t then
-		active[prof] = nil
-		if missing > 0 then
-			return "|cffff8040" .. missing .. " prices are missing.|r\n\n"
-				.. (scan and "Searching the auction house..." or "Visit the auction house; they are searched when you open it.")
-		end
-		t = NewTarget(p)
-		active[prof] = t
+	-- no selection on missing prices, or on old ones being searched again
+	if missing == 0 and scan then return end
+	if missing > 0 then
+		return "|cffff8040" .. missing .. " prices are missing.|r"
+			.. (scan and "" or "\n\nVisit the auction house; they are searched when you open it.")
 	end
 
-	if t then
-		wipe(upNext)
-		for _, m in ipairs(t.plan.mains) do
-			local s = Step(t, m.recipe.name)
-			if s.times > 0 then upNext[#upNext + 1] = s.times .. "x " .. m.recipe.name end
-		end
-		Add("|cffffd100Next:|r " .. table.concat(upNext, ", then ") .. " (to " .. t.goal .. ")")
-		Add("about " .. Money(t.perPoint) .. " per skill point")
-
-		if not t.crafting then
-			Shopping(t)
-			t.crafting = true
-			for _, s in ipairs(sections) do
-				if #s > 0 then t.crafting = false end
-			end
-		end
-		if t.crafting then
+	local plan, now = Plan(p, prof)
+	if plan then
+		local mult = db.mult[GetRealmName()] or 1
+		Add("|cffffd100Next:|r " .. (now or plan).times .. "x " .. plan.recipe.name)
+		Add("about " .. Money(plan.perUp / mult) .. " per skill point")
+		if now then
 			wipe(steps)
-			for _, s in ipairs(t.plan.steps) do
-				if s.times > 0 then
-					local other = s.recipe.prof ~= prof and (" (" .. s.recipe.prof .. ")") or ""
-					steps[#steps + 1] = "  " .. (#steps + 1) .. ". " .. s.times .. "x " .. s.recipe.name .. other
-				end
+			for _, s in ipairs(now.steps) do
+				local other = s.recipe.prof ~= prof and (" (" .. s.recipe.prof .. ")") or ""
+				steps[#steps + 1] = "  " .. (#steps + 1) .. ". " .. s.times .. "x " .. s.recipe.name .. other
 			end
 			Section("Craft, in order", steps)
 		else
-			for _, s in ipairs(sections) do Section(s.title, s) end
+			for _, s in ipairs(Shopping(plan)) do Section(s.title, s) end
 		end
 	else
 		Add("No known recipe can raise your skill with what can be bought.\nVisit your trainer for new recipes.")
@@ -443,7 +352,7 @@ local function Describe(p, prof)
 	if IsInGuild() and not guild then
 		Add("\n|cff999999Open the guild bank to count its materials.|r")
 	end
-	if #unlisted > 0 and not (t and t.crafting) then
+	if #unlisted > 0 and not now then
 		table.sort(unlisted)
 		Add("\n|cff999999Not on the auction house (if a vendor sells it, open that vendor once): "
 			.. table.concat(unlisted, ", ") .. "|r")
@@ -481,7 +390,10 @@ local function Refresh()
 		return
 	end
 	if not panel then CreatePanel() end
-	local s = "|cffd9a441Skillflint|r  " .. prof .. " " .. p.rank .. " / " .. GOAL .. "\n\n" .. Describe(p, prof)
+	local s = "|cffd9a441Skillflint|r  " .. prof .. " " .. p.rank .. " / " .. GOAL 
+	local body = Describe(p, prof)
+	if body then s = s .. "\n\n" .. body end
+	if scan then s = s .. "\n\n|cffff8040Searching the auction house... " .. scan.i .. " / " .. #scan.queue .. "|r" end
 	if s ~= shown then -- laying the text out again is the dear part
 		shown = s
 		text:SetText(s)
@@ -512,6 +424,7 @@ local function StartScan(visit)
 	end
 	if not queue then return end
 	scan = { queue = queue, i = 1, page = 0, lots = {} }
+	dirty = true -- show the progress
 	Log("searching " .. #queue .. " prices, keep the auction house open...")
 end
 
@@ -570,7 +483,7 @@ local function ReadResults()
 	scan.i, scan.page = scan.i + 1, 0
 	wipe(scan.lots)
 	if scan.i > #scan.queue then
-		scan, active = nil, {} -- new prices: pick the target again
+		scan = nil
 		Log("prices updated.")
 	end
 	dirty = true
@@ -584,7 +497,7 @@ local function ReadMerchant()
 		if id and price > 0 and available == -1 and not extended then
 			if vendor[id] ~= price / quantity then
 				vendor[id] = price / quantity
-				active, dirty = {}, true
+				dirty = true
 				Log("vendor sells " .. (GetMerchantItemInfo(i)) .. " for " .. Money(vendor[id]) .. " each.")
 			end
 		end
@@ -596,27 +509,18 @@ end
 ---------------------------------------------------------------------------
 local f = CreateFrame("Frame")
 for _, e in ipairs({ "ADDON_LOADED", "TRADE_SKILL_SHOW", "TRADE_SKILL_UPDATE",
-	"BAG_UPDATE", "PLAYERBANKSLOTS_CHANGED", "UNIT_SPELLCAST_SUCCEEDED",
+	"BAG_UPDATE", "PLAYERBANKSLOTS_CHANGED",
 	"GUILDBANKFRAME_OPENED", "GUILDBANKBAGSLOTS_CHANGED", "MERCHANT_SHOW", "MERCHANT_UPDATE", "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "AUCTION_ITEM_LIST_UPDATE" }) do
 	f:RegisterEvent(e)
 end
 
-f:SetScript("OnEvent", function(_, event, arg1, arg2)
+f:SetScript("OnEvent", function(_, event, arg1)
 	if event == "ADDON_LOADED" then
 		if arg1 ~= ADDON_NAME then return end
 		SkillflintDB = SkillflintDB or { names = {} }
 		SkillflintDB.mult = SkillflintDB.mult or {} -- by realm
 		SkillflintCharDB = SkillflintCharDB or {}
 		db, char = SkillflintDB, SkillflintCharDB
-	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
-		if arg1 ~= "player" then return end
-		for _, t in pairs(active) do
-			local s = Step(t, arg2)
-			if s and s.times > 0 then
-				s.times = s.times - 1
-				lastCraft, dirty = time(), true
-			end
-		end
 	elseif event == "GUILDBANKFRAME_OPENED" then
 		for tab = 1, GetNumGuildBankTabs() do
 			local _, _, viewable = GetGuildBankTabInfo(tab)
@@ -661,11 +565,11 @@ SlashCmdList.SKILLFLINT = function(msg)
 	local mult = tonumber(msg:match("^mult%s+(%d+)$"))
 	if mult and mult >= 1 then
 		db.mult[GetRealmName()] = mult
-		active, dirty = {}, true
+		dirty = true
 		Log(mult .. " skill points per skill-up on this realm.")
 	elseif msg == "scan" then
 		if AuctionFrame and AuctionFrame:IsShown() then
-			scan, active, ah = nil, {}, {}
+			scan, ah = nil, {}
 			dirty = true -- the refresh searches everything again
 		else Log("open the auction house first.") end
 	else

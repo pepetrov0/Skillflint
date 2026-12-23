@@ -11,7 +11,7 @@ Skillflint is a small addon for World of Warcraft: Wrath of the Lich King (3.3.5
 
 ## Features
 
-- **Cheapest next step**: picks what to craft for the next 10 skill points, mixing recipes when cheap auctions run out
+- **One recipe at a time**: picks the cheapest per skill point, and keeps checking for a cheaper one as you go
 - **Sub-crafts**: crafts an intermediate material when that is cheaper than buying it
 - **Counts what you own**: materials in your bags, bank and guild bank are valued at what they would sell for
 - **Shopping list**: what to take from the bank and guild bank, and what to buy from the auction house or a vendor
@@ -30,12 +30,14 @@ Skillflint is a small addon for World of Warcraft: Wrath of the Lich King (3.3.5
 1. Open your profession window, so your recipes are read.
 2. Visit the auction house. Prices are searched when you open it.
 3. Open your bank and guild bank once if you have materials there, and any vendor that sells reagents.
-4. Open the profession window again: buy and grab what the panel lists, then craft in the order shown.
+4. Open the profession window again and follow the panel.
+
+If your bags hold enough for at least one craft, the panel says what to craft. Otherwise it lists what to grab and buy for a batch: 10 crafts of an orange recipe, 14 of a yellow one, 40 of a green one. Nothing is selected while the auction house is being searched.
 
 | Command | What it does |
 | --- | --- |
 | `/sf mult <n>` | Set the skill points per skill-up (saved per realm, default 1) |
-| `/sf scan` | At the auction house, search all prices again and pick a new target |
+| `/sf scan` | At the auction house, search all prices again |
 
 `/skillflint` works the same as `/sf`.
 

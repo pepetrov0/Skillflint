@@ -19,31 +19,34 @@ assert(not ns.Cost(lots, nil, 99))
 assert(ns.Cost(lots, 30, 12) == 50 + 7 * 30)
 assert(select(3, ns.Cost(lots, 30, 12)) == 7 and select(3, ns.Cost(lots, nil, 5)) == 0)
 assert(ns.Cost(false, 3, 4) == 12 and not ns.Cost(false, nil, 1))
--- too little for sale: plan as far as it goes
-assert(ns.Best({ shirt }, {}, 5, function(id, n) return n <= 2 and n or nil end, none).points == 2)
--- only 2 cheap crafts on sale: use them, then switch recipe instead of judging the whole batch
-local a, b = r("A", nil, 1, { { 7, 1 } }), r("B", nil, 1, { { 8, 1 } })
-p = ns.Best({ a, b }, {}, 10, function(id, n) if id == 8 then return n * 20 end return n <= 2 and n * 5 or 10 + (n - 2) * 500 end, none)
-assert(p.mains[1].recipe == a and p.mains[1].times == 2 and p.mains[2].recipe == b and p.mains[2].times == 8 and p.cost == 170)
--- a sub-craft needed only later is still listed before its user
-p = ns.Best({ shirt }, { bolt }, 5, function(id, n) if id == 1 then return n end return n <= 1 and 1 or nil end, none)
-assert(p.steps[1].recipe == bolt and p.steps[2].recipe == shirt and p.points == 5)
-
+local function pick(recipes, subs, ups, cost, have, value, current)
+	return ns.Pick(recipes, subs, 10, ups or 450, cost, have or none, value, current)
+end
+-- too little for sale: a smaller batch
+assert(pick({ shirt }, {}, nil, function(id, n) return n <= 2 and n or nil end).times == 2)
 -- nested: crafting the bolt (2x10) beats buying it (50); orange beats cheap green per point
-local p = ns.Best({ shirt, belt }, { bolt, shirt, belt }, 5, prices({ [1] = 10, [2] = 50 }), none)
-assert(p.mains[1].recipe == shirt and p.mains[1].times == 5 and p.cost == 100 and p.buy[1] == 10)
+local p = pick({ shirt, belt }, { bolt, shirt, belt }, nil, prices({ [1] = 10, [2] = 50 }))
+assert(p.recipe == shirt and p.times == 10 and p.cost == 200 and p.buy[1] == 20 and p.perUp == 20)
 assert(p.steps[1].recipe == bolt and p.steps[2].recipe == shirt)
+-- close to the goal: only the crafts needed
+assert(pick({ shirt }, {}, 3, prices({ [2] = 5 })).times == 3)
+assert(pick({ belt }, {}, 2, prices({ [1] = 5 })).times == 8)
+-- the batch grows as the colour fades: 10 orange, 14 yellow, 40 green
+assert(pick({ r("Y", nil, 0.75, { { 1, 1 } }) }, {}, nil, prices({ [1] = 5 })).times == 14)
+assert(pick({ belt }, {}, nil, prices({ [1] = 5 })).times == 40)
 -- buying is cheaper than crafting
-p = ns.Best({ shirt }, { bolt }, 5, prices({ [1] = 100, [2] = 50 }), none)
-assert(p.cost == 250 and p.buy[2] == 5 and #p.steps == 1)
+p = pick({ shirt }, { bolt }, nil, prices({ [1] = 100, [2] = 50 }))
+assert(p.cost == 500 and p.buy[2] == 10 and #p.steps == 1)
 -- owned materials are free, even two levels down
-p = ns.Best({ shirt }, { bolt }, 5, prices({ [1] = 100, [2] = 50 }), function(id) return id == 1 and 10 or 0 end)
+p = pick({ shirt }, { bolt }, nil, prices({ [1] = 100, [2] = 50 }), function(id) return id == 1 and 20 or 0 end)
 assert(p.cost == 0 and p.steps[1].recipe == bolt)
--- 3 points per skill-up: 5 points take 2 crafts, each point a third of the price
-p = ns.Best({ shirt }, {}, 5, prices({ [2] = 30 }), none, 3)
-assert(p.mains[1].times == 2 and p.perPoint == 10)
+-- the chosen recipe stays until another is cheaper
+local a, b = r("A", nil, 1, { { 7, 1 } }), r("B", nil, 1, { { 8, 1 } })
+assert(pick({ a, b }, {}, nil, prices({ [7] = 10, [8] = 10 }), none, nil, "B").recipe == b)
+assert(pick({ a, b }, {}, nil, prices({ [7] = 100, [8] = 103 })).recipe == a)
+assert(pick({ a, b }, {}, nil, prices({ [7] = 100, [8] = 103 }), none, nil, "B").recipe == a)
 -- unbuyable material, and a cycle, give no plan rather than a hang
-assert(not ns.Best({ shirt }, { bolt, r("Back", 1, 0, { { 2, 1 } }) }, 5, prices({}), none))
+assert(not pick({ shirt }, { bolt, r("Back", 1, 0, { { 2, 1 } }) }, nil, prices({})))
 assert(ns.Items({ shirt }, { bolt })[1])
 -- grey recipes are searched only for what feeds a coloured one
 local grey = r("Grey", 9, 0, { { 90, 1 } })
@@ -52,15 +55,15 @@ assert(ns.Items({ shirt }, { bolt })[1] and bolt.chance == 0)
 
 -- owned materials weigh in at their sale value: using A's costs 90 a craft, buying B's costs 50
 local one = function(id) return id == 7 and 100 or 0 end
-p = ns.Best({ a, b }, {}, 5, prices({ [7] = 100, [8] = 50 }), one, 1, function(id) return id == 7 and 90 or 0 end)
-assert(p.mains[1].recipe == b and p.cost == 250 and p.value == 0)
+p = pick({ a, b }, {}, nil, prices({ [7] = 100, [8] = 50 }), one, function(id) return id == 7 and 90 or 0 end)
+assert(p.recipe == b and p.cost == 500 and p.value == 0)
 -- cheap enough to use
-p = ns.Best({ a, b }, {}, 5, prices({ [7] = 100, [8] = 50 }), one, 1, function() return 10 end)
-assert(p.mains[1].recipe == a and p.cost == 50 and p.value == 50 and p.took[7] == 5)
+p = pick({ a, b }, {}, nil, prices({ [7] = 100, [8] = 50 }), one, function() return 10 end)
+assert(p.recipe == a and p.cost == 100 and p.value == 100 and p.took[7] == 10)
 -- an owned intermediate worth more than making a new one is left to be sold
-p = ns.Best({ shirt }, { bolt }, 5, prices({ [1] = 5 }), function(id) return id == 2 and 5 or 0 end, 1,
+p = pick({ shirt }, { bolt }, nil, prices({ [1] = 5 }), function(id) return id == 2 and 10 or 0 end,
 	function(id) return id == 2 and 100 or 0 end)
-assert(p.cost == 50 and not p.took[2])
+assert(p.cost == 100 and not p.took[2])
 
 -- smoke test: open window -> ask for AH -> search -> recommendation -> hidden at 450
 local logged = {}
@@ -107,8 +110,8 @@ GetItemInfo = function() end
 GetCoinTextureString = function(c) return c .. "c" end
 CanSendAuctionQuery = function() return true end
 QueryAuctionItems = function(name) queried = name end
-GetNumAuctionItems = function() return 1, 1 end
-GetAuctionItemInfo = function() return "Linen Cloth", nil, 20, 1, 1, 1, 0, 0, 200 end
+GetNumAuctionItems = function() return 5, 5 end
+GetAuctionItemInfo = function() return "Linen Cloth", nil, 4, 1, 1, 1, 0, 0, 40 end
 GetAuctionItemLink = function() return "|Hitem:2589:0|h" end
 
 assert(loadfile("Skillflint.lua"))("Skillflint", ns)
@@ -120,62 +123,50 @@ assert(label:find("Visit the auction house"), label)
 AuctionFrame = frame()
 event("AUCTION_HOUSE_SHOW") tick()
 assert(queried == "Linen Cloth")
+tick()
+assert(label:find("Searching the auction house... 1 / 1"), label)
+assert(not label:find("Next:"), label) -- nothing is selected with prices missing
+assert(not label:find("\n\n\n"), label) -- one blank line between blocks
 event("AUCTION_ITEM_LIST_UPDATE") tick()
+assert(not label:find("Searching"), label)
 -- phase 1: target + buy
-assert(label:find("10x Bolt of Linen %(to 11%)") and label:find("20x Linen Cloth  200c") and not label:find("Craft"), label)
+assert(label:find("10x Bolt of Linen") and label:find("20x Linen Cloth  200c") and not label:find("Craft"), label)
 assert(SkillflintDB.ah == nil and SkillflintDB.vendor == nil) -- prices are never saved
-SlashCmdList.SKILLFLINT("mult 3") tick()
-assert(label:find("4x Bolt of Linen"), label)
+SlashCmdList.SKILLFLINT("mult 2") tick()
+assert(label:find("10x Bolt of Linen") and label:find("about 10c per skill point"), label)
 event("GUILDBANKFRAME_OPENED") event("GUILDBANKBAGSLOTS_CHANGED") tick()
 assert(not table.concat(logged):find("guild bank tab")) -- waits for the counts to settle
 time = function() return os.time() + 3 end tick() -- the guild cloth is new: picked again
 time = os.time
 assert(table.concat(logged):find("guild bank tab 1: 1 kinds"))
-assert(label:find("Grab from guild bank:|r\n  4x Linen Cloth") and label:find("Buy on auction:") and label:find("4x Linen Cloth  "), label)
-bags = 4 event("BAG_UPDATE") tick() -- bought: the target stays, only the grab is left
-assert(label:find("Grab from guild bank:") and not label:find("Buy on") and label:find("4x Bolt of Linen %(to 11%)"), label)
--- phase 2: everything in the bags
-guildCloth, bags = 0, 8 event("GUILDBANKBAGSLOTS_CHANGED") tick()
-assert(label:find("1. 4x Bolt of Linen") and not label:find("Grab") and not label:find("Buy"), label)
-bags, rank = 6, 4 event("UNIT_SPELLCAST_SUCCEEDED", "player", "Bolt of Linen") event("BAG_UPDATE") tick()
-assert(label:find("1. 3x Bolt of Linen") and label:find("%(to 11%)"), label)
--- every auction house visit searches again, then picks the target anew
+assert(label:find("Grab from guild bank:|r\n  4x Linen Cloth") and label:find("Buy on auction:") and label:find("16x Linen Cloth  "), label)
+-- cloth for one craft is enough to be told to craft
+bags = 2 event("BAG_UPDATE") tick()
+assert(label:find("Next:|r 1x Bolt of Linen") and label:find("1. 1x Bolt of Linen") and not label:find("Grab") and not label:find("Buy"), label)
+guildCloth, bags = 0, 500 event("GUILDBANKBAGSLOTS_CHANGED") tick()
+assert(label:find("1. 10x Bolt of Linen"), label)
+bags = 1 event("BAG_UPDATE") tick() -- too little for one craft: shop again
+assert(label:find("Buy on auction:") and label:find("10x Bolt of Linen") and not label:find("Craft"), label)
+-- every auction house visit searches again; the progress is added under the plan
 queried = nil
 event("AUCTION_HOUSE_CLOSED") event("AUCTION_HOUSE_SHOW") tick()
 assert(queried == "Linen Cloth")
+tick()
+assert(label:find("Searching") and not label:find("Next:") and not label:find("\n\n\n"), label) -- nothing selected mid-scan
 event("AUCTION_ITEM_LIST_UPDATE") tick()
-assert(label:find("%(to 14%)"), label)
--- a colour change while crafting keeps the target; grey ends it
-bags = 12 event("BAG_UPDATE") tick()
-GetTradeSkillInfo = function() return "Bolt of Linen", "medium" end
-event("TRADE_SKILL_UPDATE") tick()
-local yellow = label
-assert(yellow:find("Craft, in order"), yellow)
-bags = 6 GetTradeSkillInfo = function() return "Bolt of Linen", "trivial" end
+assert(label:find("Next:") and not label:find("Searching"), label)
+-- grey ends it
+GetTradeSkillInfo = function() return "Bolt of Linen", "trivial" end
 event("TRADE_SKILL_UPDATE") tick()
 assert(label:find("No known recipe"), label)
 GetTradeSkillInfo = function() return "Bolt of Linen", "optimal" end
 event("TRADE_SKILL_UPDATE") tick()
--- mats gone: a new target
-bags, time = 0, function() return os.time() + 5 end
-event("BAG_UPDATE") tick()
-assert(label:find("Buy on auction:"), label)
--- more cloth than the plan accounts for: pick again, once it has stayed for 2s
-local clock = os.time() + 100
-time = function() return clock end
-event("BAG_UPDATE") tick()
-local before = label
-bags = 500 event("BAG_UPDATE") tick()
-assert(label:find("%(to 14%)"), label)
-clock = clock + 5 tick()
-assert(label ~= before and label:find("Craft, in order"), label)
-bags = 0
 -- a new recipe picks the target anew: the old one is gone until its prices are known
 GetTradeSkillInfo = function() return "Linen Belt", "optimal" end
 GetTradeSkillReagentItemLink = function() return "|Hitem:2592:0|h" end
 AuctionFrame = nil
 event("TRADE_SKILL_UPDATE") tick()
-assert(label:find("prices are missing"), label)
+assert(label:find("prices are missing") and not label:find("Next:"), label)
 rank = 450 event("TRADE_SKILL_UPDATE") tick()
 assert(hidden)
 local all = table.concat(logged, "\n")
@@ -186,7 +177,7 @@ GetMerchantItemLink = function() return "|Hitem:2320:0|h" end
 event("MERCHANT_SHOW") event("MERCHANT_SHOW")
 assert(logged[#logged]:find("vendor sells Coarse Thread for 10c") and not logged[#logged - 1]:find("Coarse"))
 -- a vendor price redraws the open window, also when the item data arrives late
-rank, label = 1, ""
+rank, label = 2, ""
 GetMerchantItemInfo = function() return "Weak Flux", nil, 90, 1, -1, true end
 GetMerchantItemLink = function() return "|Hitem:2880:0|h" end
 event("MERCHANT_UPDATE") tick()
