@@ -2,7 +2,7 @@
      A panel beside the profession window says what to buy and craft next,
      using only recipes you know: one recipe at a time, the cheapest per
      skill point. The panel is one list to work through: buy, grab, craft, check the
-     trainer, for a batch of 10 orange, 14 yellow or 40 green crafts. Materials you own are
+     trainer, for a batch of 10 skill points (10 orange, 14 yellow or 40 green crafts at rate 1). Materials you own are
      worth what they would sell for; "Grab" lists what to take out of the mailbox, bank and
      guild bank. Prices come from the auction house (only the items that matter
      are searched), from vendors you have visited and from ns.VENDOR. Only the skill
@@ -15,7 +15,7 @@
 
 local ADDON_NAME, ns = ...
 local GOAL = 450
-local BATCH = 10 -- expected skill-ups to shop for: 10 orange, 14 yellow, 40 green crafts
+local BATCH = 10 -- skill points to shop for: at rate 1, 10 orange, 14 yellow, 40 green crafts
 
 local MAX_AGE = 60 * 60 -- seconds before opening the auction house searches a price again
 
@@ -262,7 +262,7 @@ local function Rest(prof, ups)
 end
 
 local function NewBatch(p, prof, ups)
-	local plan = ns.Pick(Lists(p).recipes, Makers(), BATCH, ups, Cost, Have, SellValue, chosen[prof])
+	local plan = ns.Pick(Lists(p).recipes, Makers(), BATCH / Mult(), ups, Cost, Have, SellValue, chosen[prof])
 	batches[prof] = plan
 	chosen[prof] = plan and plan.recipe.name or chosen[prof]
 	return plan

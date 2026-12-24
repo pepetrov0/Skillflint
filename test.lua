@@ -33,6 +33,8 @@ assert(pick({ belt }, {}, 2, prices({ [1] = 5 })).times == 8)
 -- the batch grows as the colour fades: 10 orange, 14 yellow, 40 green
 assert(pick({ r("Y", nil, 0.75, { { 1, 1 } }) }, {}, nil, prices({ [1] = 5 })).times == 14)
 assert(pick({ belt }, {}, nil, prices({ [1] = 5 })).times == 40)
+-- a skill rate of 3 shrinks the batch to 10 / 3 skill-ups, rounded up to whole crafts
+assert(ns.Pick({ shirt }, {}, 10 / 3, 450, prices({ [2] = 5 }), none).times == 4)
 -- buying is cheaper than crafting
 p = pick({ shirt }, { bolt }, nil, prices({ [1] = 100, [2] = 50 }))
 assert(p.cost == 500 and p.buy[2] == 10 and #p.steps == 1)
@@ -169,7 +171,8 @@ assert(label:find("Next:|r Bolt of Linen\n") and label:find("1. Buy on auction:|
 for k in pairs(SkillflintDB) do assert(k == "mult" or k == "vendors", k) end -- nothing else is saved
 assert(SkillflintDB.mult.R == 1 and not SkillflintCharDB)
 SlashCmdList.SKILLFLINT("mult 2") tick()
-assert(label:find("Next:|r Bolt of Linen\n") and label:find("about 10c per skill point"), label)
+assert(label:find("- 5x Bolt of Linen\n") and label:find("about 12c per skill point"), label)
+SlashCmdList.SKILLFLINT("mult 1") tick()
 event("GUILDBANKFRAME_OPENED") event("GUILDBANKBAGSLOTS_CHANGED") tick()
 assert(not table.concat(logged):find("guild bank tab")) -- waits for the counts to settle
 time = function() return os.time() + 3 end tick() -- the guild cloth is new: picked again
@@ -313,7 +316,7 @@ for _ = 1, 9 do cast("Shirt") end
 held[51] = 0 event("BAG_UPDATE") tick()
 assert(label:find("1. Check trainer:") and label:find("2. Buy from vendor:|r\n%- 20x Cloth") and not label:find("4. "), label)
 event("TRAINER_SHOW") tick()
-assert(label:find("1. Buy from vendor:") and label:find("3. Check trainer:|r\n%- new recipes, at about skill 21"), label)
+assert(label:find("1. Buy from vendor:") and label:find("3. Check trainer:|r\n%- new recipes, at about skill 11"), label)
 GetItemInfo = function() end
 -- the cooldown is known from the recipe, before it ever runs
 mats[3] = { 51, 1 } -- a new recipe, the shirt is grey now
