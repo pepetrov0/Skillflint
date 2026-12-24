@@ -6,10 +6,11 @@
      worth what they would sell for; "Grab" lists what to take out of the mailbox, bank and
      guild bank. Prices come from the auction house (only the items that matter
      are searched), from vendors you have visited and from ns.VENDOR. Only the skill
-     rate is saved: prices and recipes are kept until you log out or /reload.
+     rate and what /sf export lists are saved: prices and recipes are kept until you log out or /reload.
 
      /sf mult 3   your server gives 3 skill points per skill-up (saved per realm)
      /sf scan   at the auction house, search all prices again
+     /sf export   what the vendors you visited sell, as base64 text to copy
 ]]
 
 local ADDON_NAME, ns = ...
@@ -18,7 +19,9 @@ local BATCH = 10 -- expected skill-ups to shop for: 10 orange, 14 yellow, 40 gre
 
 local MAX_AGE = 60 * 60 -- seconds before opening the auction house searches a price again
 
-local db -- saved: { mult = { [realm] = n } }; everything else is this session only
+-- saved: { mult = { [realm] = n }, vendors = { [itemID] = "unit price:reaction:name" } }, vendors only for
+-- /sf export; everything else is this session only
+local db
 local char = {} -- [profession] = { rank, max, recipes = { [name] = recipe } }, once its window was opened
 local last -- the one opened last: the only one whose prices are searched
 local names = {} -- [itemID] = name
@@ -588,12 +591,52 @@ local function ReadMerchant()
 	for i = 1, GetMerchantNumItems() do
 		local name, _, price, quantity, available, _, extended = GetMerchantItemInfo(i)
 		local id = LinkID(GetMerchantItemLink(i))
-		if id and price > 0 and available == -1 and not extended and vendor[id] ~= price / quantity then
-			vendor[id] = price / quantity
-			dirty = true
-			Log("vendor sells " .. name .. " for " .. Money(vendor[id]) .. " each.")
+		if id and price > 0 and available == -1 and not extended then
+			local each = price / quantity
+			-- the dearest seen has the least reputation discount; the reaction (5 friendly .. 8 exalted) tells how much
+			if each > (tonumber((db.vendors[id] or "0"):match("^[^:]+")) or 0) then
+				db.vendors[id] = each .. ":" .. (UnitReaction("npc", "player") or 0) .. ":" .. name
+			end
+			if vendor[id] ~= each then
+				vendor[id] = each
+				dirty = true
+				Log("vendor sells " .. name .. " for " .. Money(each) .. " each.")
+			end
 		end
 	end
+end
+
+local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local function Base64(s)
+	return (s:gsub("..?.?", function(chunk)
+		local a, b, c = chunk:byte(1, 3)
+		local n, out = a * 65536 + (b or 0) * 256 + (c or 0), ""
+		for i = 3, 0, -1 do
+			local digit = math.floor(n / 64 ^ i) % 64 + 1
+			out = out .. B64:sub(digit, digit)
+		end
+		return out:sub(1, #chunk + 1) .. ("="):rep(3 - #chunk)
+	end))
+end
+
+local exportBox
+local function Export()
+	local lines = {}
+	for id, item in pairs(db.vendors) do lines[#lines + 1] = id .. ":" .. item end
+	if #lines == 0 then return Log("open some vendors first.") end
+	if not exportBox then
+		exportBox = CreateFrame("EditBox", "SkillflintExport", UIParent, "InputBoxTemplate")
+		exportBox:SetWidth(400)
+		exportBox:SetHeight(20)
+		exportBox:SetPoint("CENTER")
+		exportBox:SetFrameStrata("DIALOG")
+		exportBox:SetScript("OnEscapePressed", function(self) self:Hide() end)
+	end
+	exportBox:SetText(Base64(table.concat(lines, "\n")))
+	exportBox:Show()
+	exportBox:SetFocus()
+	exportBox:HighlightText()
+	Log(#lines .. " vendor items: Ctrl+C copies them, Escape closes.")
 end
 
 ---------------------------------------------------------------------------
@@ -610,7 +653,8 @@ end
 f:SetScript("OnEvent", function(_, event, arg1, arg2)
 	if event == "ADDON_LOADED" then
 		if arg1 ~= ADDON_NAME then return end
-		SkillflintDB = { mult = SkillflintDB and SkillflintDB.mult or {} } -- drops what older versions saved
+		SkillflintDB = { mult = SkillflintDB and SkillflintDB.mult or {},
+			vendors = SkillflintDB and SkillflintDB.vendors or {} } -- drops what older versions saved
 		db = SkillflintDB
 	elseif event == "GUILDBANKFRAME_OPENED" then
 		for tab = 1, GetNumGuildBankTabs() do
@@ -679,8 +723,10 @@ SlashCmdList.SKILLFLINT = function(msg)
 			wipe(batches)
 			dirty = true -- the refresh searches everything again
 		else Log("open the auction house first.") end
+	elseif msg == "export" then
+		Export()
 	else
 		Log("open a profession window. /sf mult <n> sets your server's skill rate, now "
-			.. Mult() .. ". /sf scan at the auction house searches all prices again.")
+			.. Mult() .. ". /sf scan at the auction house searches all prices again. /sf export copies what vendors sell.")
 	end
 end

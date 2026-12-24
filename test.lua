@@ -79,7 +79,8 @@ assert(pick({ bar }, {}, nil, prices({ [20] = 1 })).times == 1) -- nothing is le
 assert(ns.ONCE[11479] == ns.ONCE[66664] and ns.ONCE[28027] == ns.ONCE[28028] and not ns.ONCE[2329])
 
 -- smoke test: open window -> ask for AH -> search -> recommendation -> hidden at 450
-local logged = {}
+local logged, exported = {}, nil
+UnitReaction = function() return 5 end
 local shown, scripts, rank, label, queried, hidden = {}, {}, 1, "", nil, false
 local function frame()
 	local f = {}
@@ -89,6 +90,7 @@ local function frame()
 			return setmetatable({ SetText = function(_, t) label = t end, GetStringHeight = function() return 10 end },
 				{ __index = function() return function() end end })
 		end end
+		if k == "SetText" then return function(_, t) exported = t end end
 		if k == "Hide" then return function() hidden = true end end
 		if k == "IsShown" then return function() return true end end
 		if k == "SetTemplate" or k == "backdrop" then return nil end
@@ -164,7 +166,7 @@ assert(not label:find("Searching"), label)
 assert(label:find("Next:|r Bolt of Linen\n") and label:find("1. Buy on auction:|r\n%- 20x Linen Cloth  200c\nTotal: 200c\n")
 	and label:find("2. Craft:|r\n%- 10x Bolt of Linen\n") and label:find("3. Check trainer:|r\n%- new recipes, at about skill 11")
 	and not label:find("Grab"), label)
-for k in pairs(SkillflintDB) do assert(k == "mult", k) end -- nothing else is saved
+for k in pairs(SkillflintDB) do assert(k == "mult" or k == "vendors", k) end -- nothing else is saved
 assert(SkillflintDB.mult.R == 1 and not SkillflintCharDB)
 SlashCmdList.SKILLFLINT("mult 2") tick()
 assert(label:find("Next:|r Bolt of Linen\n") and label:find("about 10c per skill point"), label)
@@ -264,6 +266,12 @@ GetMerchantItemInfo = function() return "Coarse Thread", nil, 9, 1, -1, true end
 GetMerchantItemLink = function() return "|Hitem:2320:0|h" end
 event("MERCHANT_SHOW") event("MERCHANT_SHOW")
 assert(logged[#logged]:find("vendor sells Coarse Thread for 9c") and not logged[#logged - 1]:find("Coarse"))
+-- the export is base64 of id:unit price:reaction:name, and keeps the dearest price seen
+SlashCmdList.SKILLFLINT("export")
+assert(exported == "MjMyMDo5OjU6Q29hcnNlIFRocmVhZA==", exported)
+GetMerchantItemInfo = function() return "Coarse Thread", nil, 8, 1, -1, true end
+event("MERCHANT_SHOW")
+assert(SkillflintDB.vendors[2320] == "9:5:Coarse Thread")
 -- a vendor price redraws the open window, also when the item data arrives late
 rank, label = 2, ""
 GetMerchantItemInfo = function() return "Weak Flux", nil, 90, 1, -1, true end

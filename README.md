@@ -3,7 +3,7 @@
 *Shows the cheapest thing to craft next to level a profession to 450*
 
 ![WoW 3.3.5a (WotLK)](https://img.shields.io/badge/WoW-3.3.5a%20WotLK-a335ee?style=flat-square)
-![Version](https://img.shields.io/badge/version-0.3.1-6f42c1?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.0.0-6f42c1?style=flat-square)
 
 [Features](#features) • [Installation](#installation) • [Usage](#usage) • [Limitations](#limitations) • [Development](#development) • [License](#license)
 
@@ -45,11 +45,12 @@ Entries disappear as you complete them. Another recipe can still be picked until
 | --- | --- |
 | `/sf mult <n>` | Set the skill points per skill-up (saved per realm, default 1) |
 | `/sf scan` | At the auction house, search all prices again and drop the current batch |
+| `/sf export` | Show what the vendors you visited sell, as base64 text to copy |
 
 `/skillflint` works the same as `/sf`.
 
 > [!NOTE]
-> Only the skill rate is saved. After you log out or `/reload`, open your profession windows and visit the auction house again; nothing is searched until you have opened one.
+> Only the skill rate and the `/sf export` list are saved. After you log out or `/reload`, open your profession windows and visit the auction house again; nothing is searched until you have opened one.
 
 ## Limitations
 
