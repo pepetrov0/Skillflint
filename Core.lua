@@ -24,6 +24,21 @@ for _, id in ipairs({ 11479, 11480, 17559, 17560, 17561, 17562, 17563, 17564, 17
 	ns.ONCE[id] = "transmute"
 end
 
+-- What common reagents cost at vendors with unlimited supply, copper per unit, from a 3.3.5 server
+-- database. Opening a vendor replaces them with its own prices.
+ns.VENDOR = {
+	[2320] = 10, [2321] = 100, [4291] = 500, [8343] = 2000, [14341] = 5000, [38426] = 30000, -- threads
+	[2604] = 50, [2605] = 100, [6260] = 50, [4340] = 350, [4341] = 500, [4342] = 2500, -- dyes
+	[2325] = 1000, [6261] = 1000, [10290] = 2500, [2324] = 25, -- dyes, bleach
+	[2880] = 100, [3466] = 2000, [18567] = 150000, [3857] = 500, -- fluxes, coal
+	[3371] = 4, [3372] = 40, [8925] = 500, [18256] = 4000, [40411] = 10000, -- vials
+	[10648] = 125, [39354] = 15, [39501] = 1250, [39502] = 5000, -- parchments
+	[4399] = 200, [4400] = 2000, [40533] = 50000, [39684] = 9000, [10647] = 2000, -- engineering
+	[4289] = 50, [4470] = 38, [11291] = 4500, [6217] = 124, -- salt, woods, copper rod
+	[2678] = 2, [30817] = 5, [159] = 5, [1179] = 25, -- spices, flour, water, milk
+	[2593] = 150, [2594] = 1500, [2595] = 2000, [2596] = 120, -- drinks
+}
+
 local EMPTY = {}
 
 -- Cost of getting n units. lots = flat { buyout, stack size, how many auctions, ... },

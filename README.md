@@ -5,7 +5,7 @@
 ![WoW 3.3.5a (WotLK)](https://img.shields.io/badge/WoW-3.3.5a%20WotLK-a335ee?style=flat-square)
 ![Version](https://img.shields.io/badge/version-0.3.1-6f42c1?style=flat-square)
 
-[Features](#features) • [Installation](#installation) • [Usage](#usage) • [Limitations](#limitations) • [Development](#development)
+[Features](#features) • [Installation](#installation) • [Usage](#usage) • [Limitations](#limitations) • [Development](#development) • [License](#license)
 
 Skillflint is a small addon for World of Warcraft: Wrath of the Lich King (3.3.5a). It adds a panel beside the profession window that says what to buy and craft next, using only recipes you know.
 
@@ -13,8 +13,8 @@ Skillflint is a small addon for World of Warcraft: Wrath of the Lich King (3.3.5
 
 - **One recipe at a time**: picks the cheapest per skill point, and keeps checking for a cheaper one as you go
 - **Sub-crafts**: crafts an intermediate material when that is cheaper than buying it
-- **Counts what you own**: materials in your bags, bank and guild bank are valued at what they would sell for
-- **Shopping list**: what to take from the bank and guild bank, and what to buy from the auction house or a vendor
+- **Counts what you own**: materials in your bags, bank, guild bank and mailbox are valued at what they would sell for
+- **One list to work through**: what to buy, grab, craft and when to check the trainer, numbered in order
 - **Searches only what matters**: just the items needed by the profession you opened last are looked up on the auction house
 - **Custom skill rates**: set how many points your server gives per skill-up
 - **No dependencies**: fits next to the Blizzard or ElvUI profession window
@@ -29,21 +29,22 @@ Skillflint is a small addon for World of Warcraft: Wrath of the Lich King (3.3.5
 
 1. Open your profession window, so your recipes are read. Open your other professions too if they can craft materials for it, and the one you are leveling last.
 2. Visit the auction house. Missing prices for the profession you opened last, and those older than an hour, are searched when you open it. Open another profession there to search its prices.
-3. Open your bank and guild bank once if you have materials there, and any vendor that sells reagents.
+3. Open your bank and guild bank once if you have materials there, and your mailbox if some are there. Common vendor reagents have built-in prices; open a vendor to use its own prices or to add other items.
 4. Open the profession window again and follow the panel.
 
-The panel goes through three phases:
+The panel is one numbered list; each place is its own step, and steps with nothing to do are left out:
 
-1. **Shop**: what to grab and buy for a batch: 10 crafts of an orange recipe, 14 of a yellow one, 40 of a green one. It ends once your bags hold enough for at least one craft.
-2. **Prepare**: the intermediate materials to craft first, if there are any.
-3. **Craft**: the recipe itself, until its materials run out.
+1. **Buy on auction**, **Buy from vendor**: the materials for a batch of 10 crafts of an orange recipe, 14 of a yellow one, 40 of a green one.
+2. **Grab from mailbox**, **bank**, **guild bank**: what you already own or have just bought.
+3. **Craft**: the intermediate materials first, then the recipe itself.
+4. **Check trainer**: for new recipes or the next rank. It moves to the top once a batch is finished, until you visit a profession trainer.
 
-Nothing is selected while the auction house is being searched.
+Entries disappear as you complete them. Another recipe can still be picked until your first buyout or craft; after that the batch is kept to its end. No new batch is picked while the auction house is being searched.
 
 | Command | What it does |
 | --- | --- |
 | `/sf mult <n>` | Set the skill points per skill-up (saved per realm, default 1) |
-| `/sf scan` | At the auction house, search all prices again |
+| `/sf scan` | At the auction house, search all prices again and drop the current batch |
 
 `/skillflint` works the same as `/sf`.
 
@@ -54,6 +55,7 @@ Nothing is selected while the auction house is being searched.
 
 - Only recipes you already know are suggested; the addon does not know what a trainer offers.
 - A recipe with a cooldown is planned one craft at a time. The cooldowns are those of the 3.3.5 client; a server that changed them is not detected.
+- A buyout is counted as bought right away. If it failed, opening the mailbox corrects the amount, and `/sf scan` the prices.
 - Guild bank daily withdrawal limits are ignored beyond "none left".
 
 ## Development

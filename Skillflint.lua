@@ -1,11 +1,11 @@
 --[[ Skillflint - cheapest way to level a profession to 450, WotLK 3.3.5
      A panel beside the profession window says what to buy and craft next,
      using only recipes you know: one recipe at a time, the cheapest per
-     skill point. Shop for 10 orange, 14 yellow or 40 green crafts, then prepare
-     the intermediate materials, then craft. Materials in your bags, bank and guild bank are
-     worth what they would sell for; "Grab" lists what to take out of the bank and
+     skill point. The panel is one list to work through: buy, grab, craft, check the
+     trainer, for a batch of 10 orange, 14 yellow or 40 green crafts. Materials you own are
+     worth what they would sell for; "Grab" lists what to take out of the mailbox, bank and
      guild bank. Prices come from the auction house (only the items that matter
-     are searched) and from vendors you have visited. Only the skill
+     are searched), from vendors you have visited and from ns.VENDOR. Only the skill
      rate is saved: prices and recipes are kept until you log out or /reload.
 
      /sf mult 3   your server gives 3 skill points per skill-up (saved per realm)
@@ -23,19 +23,24 @@ local char = {} -- [profession] = { rank, max, recipes = { [name] = recipe } }, 
 local last -- the one opened last: the only one whose prices are searched
 local names = {} -- [itemID] = name
 -- by itemID: ah = auction lots (see ns.Cost), false if none; vendor = unit price
-local ah, vendor = {}, {}
+local ah, vendor = {}, ns.VENDOR
+local worth = {} -- [itemID] = what one unit would sell for, as of the last search
 local searched = {} -- [itemID] = when ah[itemID] was read
+local mail = {} -- [itemID] = count waiting in the mailbox: its last contents and what was bought since
 local guild -- [tab] = { [itemID] = count }, once the guild bank has been opened
 local panel, text
 local dirty
 local chosen = {} -- [profession] = the selected recipe's name, kept until another is cheaper
-local crafting = {} -- [profession] = the recipe whose materials were all prepared, until they run out
+-- [profession] = the listed batch: { name, left = crafts to go, steps, took, buy, perUp, begun }. Picked afresh on
+-- every refresh until the first buyout or craft for it, then kept to its end.
+local batches = {}
+local trainer = {} -- [profession] = true: a batch was finished since the last visit to a trainer
 local announced = {} -- last price message per item, so an unchanged price is not repeated
 local cache = {} -- [profession] = lists derived from the recipes; emptied when a recipe changes
 local subRecipes -- likewise: every known recipe without a cooldown
 local stale = true -- the profession window's recipes need reading again
 local shown -- the text on the panel
-local scan -- the running search: { queue, i, page, lots, sent, waiting, last, same }
+local scan -- the running search: { queue, i, page, tries, lots, sent, waiting, last, same }
 local switched -- another profession was opened: search its old prices too
 local EMPTY = {}
 
@@ -64,12 +69,23 @@ local function Guild(id)
 end
 
 -- what one unit would fetch: the cheapest buyout less the 5% auction cut, else the vendor's price
+-- Buying the cheap ones does not raise it, or the plan would turn away from what was just bought.
 local function SellValue(id)
-	local lot = ah[id] and ah[id][1]
-	if lot then return lot / ah[id][2] * 0.95 end
-	return select(11, GetItemInfo(id)) or 0
+	return worth[id] or select(11, GetItemInfo(id)) or 0
 end
-local function Have(id) return GetItemCount(id, true) + Guild(id) end
+local function Have(id) return GetItemCount(id, true) + Guild(id) + (mail[id] or 0) end
+
+-- shortcut: only the mails the game shows at once (50) count
+local function ReadMail()
+	wipe(mail)
+	for i = 1, GetInboxNumItems() do
+		local cod = select(6, GetInboxHeaderInfo(i))
+		for j = 1, cod and cod > 0 and 0 or ATTACHMENTS_MAX_RECEIVE do
+			local id = LinkID(GetInboxItemLink(i, j))
+			if id then mail[id] = (mail[id] or 0) + select(3, GetInboxItem(i, j)) end
+		end
+	end
+end
 
 -- only tabs you may withdraw from count
 -- shortcut: ignores the daily withdrawal limit beyond "none left"
@@ -215,7 +231,7 @@ local function ReadTradeSkill()
 end
 
 ---------------------------------------------------------------------------
--- Plan: picked afresh on every refresh
+-- Plan
 ---------------------------------------------------------------------------
 -- What the steps take from outside, sub-crafts counted (steps are makers first).
 local need, leftover = {}, {}
@@ -235,53 +251,82 @@ local function Needs(steps)
 	return need
 end
 
-local function NoBuy() end
+-- the rest of a batch that was begun: what you hold is for using now, not for selling
+local function Rest(p, prof, ups)
+	local b = batches[prof]
+	if not b or not b.begun then return end
+	for _, r in ipairs(Lists(p).recipes) do
+		if r.name == b.name then
+			-- what the plan left in storage to be sold stays there
+			local function have(id) return Bags(id) + (mail[id] or 0) + (b.took[id] and Bank(id) + Guild(id) or 0) end
+			-- the same materials are bought and crafted as at first, unless they no longer suffice
+			local subs, made = {}, {}
+			for _, s in ipairs(b.steps) do
+				if s.recipe ~= r and s.recipe.out and not s.recipe.cooldown then
+					subs[#subs + 1], made[s.recipe.out] = s.recipe, true
+				end
+			end
+			local function cost(id, n) if not made[id] then return Cost(id, n) end end
+			local plan = ns.Pick({ r }, subs, b.left * r.chance, ups, cost, have)
+			if plan and plan.times >= b.left then return plan end
+			return ns.Pick({ r }, SubRecipes(), b.left * r.chance, ups, Cost, have)
+		end
+	end
+end
 
--- returns what to shop for (a batch of the cheapest recipe) and, if the bags allow at least
--- one craft of it, what to craft now
-local function Plan(p, prof)
-	local ups = math.ceil((math.min(p.max, GOAL) - p.rank) / Mult())
+local function NewBatch(p, prof, ups)
 	local plan = ns.Pick(Lists(p).recipes, SubRecipes(), BATCH, ups, Cost, Have, SellValue, chosen[prof])
-	if not plan then return end
-	chosen[prof] = plan.recipe.name
-	return plan, ns.Pick({ plan.recipe }, SubRecipes(), BATCH, ups, NoBuy, Bags)
+	batches[prof] = plan and { name = plan.recipe.name, left = plan.times, steps = plan.steps, took = plan.took, buy = plan.buy, perUp = plan.perUp }
+	chosen[prof] = plan and plan.recipe.name or chosen[prof]
+	return plan
 end
 
--- How many crafts of r the bags hold the materials for as they are, `most` at most
-local function Ready(r, most)
-	for _, m in ipairs(r.mats) do most = math.min(most, math.floor(Bags(m[1]) / m[2])) end
-	return most
+local function Crafted(spell)
+	for prof, b in pairs(batches) do
+		for _, s in ipairs(b.steps) do
+			if s.recipe.name == spell then b.begun = true end
+		end
+		if b.name == spell then
+			b.left = b.left - 1
+			if b.left <= 0 then batches[prof], trainer[prof] = nil, true end
+		end
+	end
 end
 
--- What the bags still lack, one section per place to get it from
-local bank, guildBank = { title = "Grab from bank" }, { title = "Grab from guild bank" }
+-- What the bags still lack, one list per place to get it from
 local auction, merchant = { title = "Buy on auction" }, { title = "Buy from vendor" }
-local sections = { bank, guildBank, auction, merchant }
+local mailbox, bank = { title = "Grab from mailbox" }, { title = "Grab from bank" }
+local guildBank = { title = "Grab from guild bank" }
+local places = { auction, merchant, mailbox, bank, guildBank }
 
-local function Line(section, n, id, rest)
-	section[#section + 1] = "  " .. n .. "x " .. ItemName(id) .. (rest or "")
+-- not by amount: lines must not move while you buy
+local function ByName(a, b) return a.name < b.name end
+
+local function Line(place, n, id, rest)
+	place[#place + 1] = { name = ItemName(id), text = "- " .. n .. "x " .. ItemName(id) .. (rest or "") }
 end
 
-local function Buy(section, n, id, cost)
+local function Buy(place, n, id, cost)
 	if n == 0 then return end
-	section.total = section.total + (cost or 0)
-	Line(section, n, id, "  " .. (cost and Money(cost) or "not enough for sale"))
+	place.total = place.total + (cost or 0)
+	Line(place, n, id, "  " .. (cost and Money(cost) or "not enough for sale"))
 end
 
-local function Grab(section, n, id, stored)
+local function Grab(place, n, id, stored)
 	local take = math.min(n, stored)
-	if take > 0 then Line(section, take, id) end
+	if take > 0 then Line(place, take, id) end
 	return take
 end
 
 local function Shopping(plan)
-	for _, s in ipairs(sections) do
+	for _, s in ipairs(places) do
 		for i = #s, 1, -1 do s[i] = nil end
 	end
 	auction.total, merchant.total = 0, 0
 	for id, wanted in pairs(Needs(plan.steps)) do
-		local missing = wanted - Bags(id)
-		local n = math.max((plan.took[id] or 0) - Bags(id), 0) -- what the plan takes from storage
+		local missing = math.max(wanted - Bags(id), 0)
+		missing = missing - Grab(mailbox, missing, id, mail[id] or 0) -- yours to use, like the bags
+		local n = math.min(missing, (plan.took[id] or 0) - Bags(id) - (mail[id] or 0)) -- what the plan takes from storage
 		if n > 0 then
 			local fromBank = Grab(bank, n, id, Bank(id))
 			missing = missing - fromBank - Grab(guildBank, n - fromBank, id, Guild(id))
@@ -294,24 +339,18 @@ local function Shopping(plan)
 			Buy(merchant, sold, id, paid)
 		end
 	end
-	for _, s in ipairs(sections) do
-		table.sort(s)
-		if s.total and #s > 0 then s[#s + 1] = "Total: " .. Money(s.total) end
-	end
-	return sections
 end
 
 ---------------------------------------------------------------------------
 -- Panel
 ---------------------------------------------------------------------------
-local out, unlisted, steps = {}, {}, {} -- the panel text, reused
+local out, unlisted, number = {}, {}, 0 -- the panel text, reused
 
 local function Add(s) out[#out + 1] = s end
 
-local function Section(title, lines)
-	if #lines == 0 then return end
-	Add("\n|cffffd100" .. title .. ":|r")
-	for _, line in ipairs(lines) do Add(line) end
+local function Step(title)
+	number = number + 1
+	Add("\n|cffffd100" .. number .. ". " .. title .. ":|r")
 end
 
 local function Describe(p, prof)
@@ -322,6 +361,7 @@ local function Describe(p, prof)
 	local missing = 0
 	wipe(out)
 	wipe(unlisted)
+	number = 0
 	for id in pairs(lists.items) do
 		if not Fresh(id) then
 			missing = missing + 1
@@ -330,33 +370,47 @@ local function Describe(p, prof)
 		end
 	end
 
-	-- no selection on missing prices, or on old ones being searched again
-	if missing > 0 then
-		return "|cffff8040" .. missing .. " prices are missing.|r"
-			.. (scan and "" or "\n\nVisit the auction house; they are searched when you open it.")
+	local ups = math.ceil((math.min(p.max, GOAL) - p.rank) / Mult())
+	local plan = Rest(p, prof, ups)
+	if not plan then
+		-- no selection on missing prices, or on old ones being searched again
+		if missing > 0 then
+			return "|cffff8040" .. missing .. " prices are missing.|r"
+				.. (scan and "" or "\n\nVisit the auction house; they are searched when you open it.")
+		end
+		if scan then return end
+		plan = NewBatch(p, prof, ups)
 	end
-	if scan then return end
 
-	local plan, now = Plan(p, prof)
+	local buying = not plan
 	if plan then
 		Add("|cffffd100Next:|r " .. plan.recipe.name)
-		Add("about " .. Money(plan.perUp / Mult()) .. " per skill point")
-		-- once crafting has begun, left-over materials do not send you back to preparing
-		local name, ready = plan.recipe.name, now and Ready(plan.recipe, now.times) or 0
-		local craft = ready > 0 and (ready == now.times or crafting[prof] == name)
-		crafting[prof] = craft and name or nil
-		if craft then
-			Add("\n|cffffd100Craft:|r\n  " .. ready .. "x " .. name)
-		elseif now then
-			wipe(steps)
-			for i = 1, #now.steps - 1 do -- the last one is the recipe itself
-				local s = now.steps[i]
-				local other = s.recipe.prof ~= prof and (" (" .. s.recipe.prof .. ")") or ""
-				steps[i] = "  " .. i .. ". " .. s.times .. "x " .. s.recipe.name .. other
+		Add("about " .. Money(batches[prof].perUp / Mult()) .. " per skill point")
+		if trainer[prof] then
+			Step("Check trainer")
+			Add("- new recipes since your last visit")
+		end
+		Shopping(plan)
+		for _, place in ipairs(places) do
+			if #place > 0 then
+				Step(place.title)
+				table.sort(place, ByName)
+				for _, line in ipairs(place) do Add(line.text) end
+				if place.total then
+					buying = true
+					Add("Total: " .. Money(place.total))
+				end
 			end
-			Section("Prepare, in order", steps)
-		else
-			for _, s in ipairs(Shopping(plan)) do Section(s.title, s) end
+		end
+		Step(#plan.steps > 1 and "Craft, in order" or "Craft")
+		for _, s in ipairs(plan.steps) do
+			local other = s.recipe.prof ~= prof and " (" .. s.recipe.prof .. ")" or ""
+			Add("- " .. s.times .. "x " .. s.recipe.name .. other)
+		end
+		local reach = math.floor(p.rank + plan.times * plan.recipe.chance * Mult())
+		if reach < GOAL and not trainer[prof] then
+			Step("Check trainer")
+			Add(reach >= p.max and "- the next rank, skill is capped at " .. p.max or "- new recipes, at about skill " .. reach)
 		end
 	else
 		Add("No known recipe can raise your skill with what can be bought.\nVisit your trainer for new recipes.")
@@ -364,7 +418,7 @@ local function Describe(p, prof)
 	if IsInGuild() and not guild then
 		Add("\n|cff999999Open the guild bank to count its materials.|r")
 	end
-	if #unlisted > 0 and not now then
+	if #unlisted > 0 and buying then
 		table.sort(unlisted)
 		Add("\n|cff999999Not on the auction house (if a vendor sells it, open that vendor once): "
 			.. table.concat(unlisted, ", ") .. "|r")
@@ -429,14 +483,32 @@ local function StartScan(visit)
 		end
 	end
 	if not queue then return end
-	scan = { queue = queue, i = 1, page = 0, lots = {} }
+	scan = { queue = queue, i = 1, page = 0, tries = 0, lots = {} }
 	dirty = true -- show the progress
 	Log("searching " .. #queue .. " prices, keep the auction house open...")
 end
 
+local function NextItem()
+	scan.i, scan.page, scan.tries, scan.waiting = scan.i + 1, 0, 0, false
+	wipe(scan.lots)
+	if scan.i > #scan.queue then
+		scan = nil
+		Log("search finished.")
+	end
+	dirty = true
+end
+
+local TRIES = 3
 local function SendQuery()
 	if scan.waiting and time() - scan.sent < 10 then return end -- resend if no answer
+	if scan.tries >= TRIES and scan.waiting then
+		local id = scan.queue[scan.i]
+		ah[id], searched[id] = ah[id] or false, nil -- searched again on the next visit
+		Log("no usable answer for " .. ItemName(id) .. ", skipped until your next visit.")
+		return NextItem()
+	end
 	if not CanSendAuctionQuery() then return end
+	scan.tries = scan.tries + 1
 	QueryAuctionItems(ItemName(scan.queue[scan.i]), nil, nil, 0, 0, 0, scan.page, nil, 0)
 	scan.waiting, scan.sent = true, time()
 end
@@ -477,7 +549,7 @@ local function ReadResults()
 			scan.lots[key] = (scan.lots[key] or 0) + 1
 		end
 	end
-	scan.waiting = false
+	scan.waiting, scan.tries = false, 0
 	if (scan.page + 1) * 50 < total then
 		scan.page = scan.page + 1
 		return
@@ -491,20 +563,39 @@ local function ReadResults()
 		units = units + size * n
 	end
 	ah[id], searched[id] = lots[1] and lots or false, time()
+	worth[id] = lots[1] and lots[1] / lots[2] * 0.95 or nil
 	local msg = ItemName(id) .. ": " .. (lots[1] and units .. " for sale, from " .. Money(lots[1] / lots[2]) .. " each"
 		or "no buyouts on the auction house")
 	if announced[id] ~= msg then
 		announced[id] = msg
 		Log(msg)
 	end
-	scan.i, scan.page = scan.i + 1, 0
-	wipe(scan.lots)
-	if scan.i > #scan.queue then
-		scan = nil
-		Log("prices updated.")
+	NextItem()
+end
+
+-- A buyout is gone from the auction house and waits in the mailbox.
+-- shortcut: taken as successful; opening the mailbox and the next search correct a failed one
+hooksecurefunc("PlaceAuctionBid", function(list, index, bid)
+	local _, _, stack, _, _, _, _, _, buyout = GetAuctionItemInfo(list, index)
+	local id = LinkID(GetAuctionItemLink(list, index))
+	if not id or not buyout or buyout == 0 or bid < buyout then return end
+	mail[id] = (mail[id] or 0) + stack
+	for _, b in pairs(batches) do
+		if b.buy[id] then b.begun = true end
 	end
 	dirty = true
-end
+	local lots = ah[id] or EMPTY
+	for i = 1, #lots, 3 do
+		if lots[i] == buyout and lots[i + 1] == stack then
+			lots[i + 2] = lots[i + 2] - 1
+			if lots[i + 2] == 0 then
+				for _ = 1, 3 do table.remove(lots, i) end
+				if #lots == 0 then ah[id] = false end
+			end
+			return
+		end
+	end
+end)
 
 local function ReadMerchant()
 	for i = 1, GetMerchantNumItems() do
@@ -523,12 +614,13 @@ end
 ---------------------------------------------------------------------------
 local f = CreateFrame("Frame")
 for _, e in ipairs({ "ADDON_LOADED", "TRADE_SKILL_SHOW", "TRADE_SKILL_UPDATE",
-	"BAG_UPDATE", "PLAYERBANKSLOTS_CHANGED",
-	"GUILDBANKFRAME_OPENED", "GUILDBANKBAGSLOTS_CHANGED", "MERCHANT_SHOW", "MERCHANT_UPDATE", "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "AUCTION_ITEM_LIST_UPDATE" }) do
+	"BAG_UPDATE", "PLAYERBANKSLOTS_CHANGED", "UNIT_SPELLCAST_SUCCEEDED", "TRAINER_SHOW",
+	"GUILDBANKFRAME_OPENED", "GUILDBANKBAGSLOTS_CHANGED", "MERCHANT_SHOW", "MERCHANT_UPDATE", "MAIL_INBOX_UPDATE",
+	"AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "AUCTION_ITEM_LIST_UPDATE" }) do
 	f:RegisterEvent(e)
 end
 
-f:SetScript("OnEvent", function(_, event, arg1)
+f:SetScript("OnEvent", function(_, event, arg1, arg2)
 	if event == "ADDON_LOADED" then
 		if arg1 ~= ADDON_NAME then return end
 		SkillflintDB = { mult = SkillflintDB and SkillflintDB.mult or {} } -- drops what older versions saved
@@ -543,6 +635,16 @@ f:SetScript("OnEvent", function(_, event, arg1)
 		dirty = true
 	elseif event == "MERCHANT_SHOW" or event == "MERCHANT_UPDATE" then -- update: late item data
 		ReadMerchant()
+	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+		if arg1 == "player" then Crafted(arg2) end -- the bags change next, which refreshes
+	elseif event == "TRAINER_SHOW" then
+		if IsTradeskillTrainer() then
+			wipe(trainer)
+			dirty = true
+		end
+	elseif event == "MAIL_INBOX_UPDATE" then
+		ReadMail()
+		dirty = true
 	elseif event == "AUCTION_HOUSE_SHOW" then
 		StartScan(true)
 	elseif event == "AUCTION_HOUSE_CLOSED" then
@@ -584,6 +686,7 @@ SlashCmdList.SKILLFLINT = function(msg)
 	elseif msg == "scan" then
 		if AuctionFrame and AuctionFrame:IsShown() then
 			scan, ah = nil, {}
+			wipe(batches)
 			dirty = true -- the refresh searches everything again
 		else Log("open the auction house first.") end
 	else
