@@ -343,6 +343,9 @@ local function Describe(p, prof)
 	if p.rank >= p.max then
 		return "Skill is capped at " .. p.max .. ".\nTrain the next rank at a profession trainer."
 	end
+	if trainer[prof] then
+		return "|cffffd1001. Visit trainer:|r\n- visit the trainer for new recipes (if any)"
+	end
 	local makers, missing = Makers(), 0
 	wipe(out)
 	wipe(unlisted)
@@ -371,10 +374,6 @@ local function Describe(p, prof)
 	if plan then
 		Add("|cffffd100Next:|r " .. plan.recipe.name)
 		Add("about " .. Money(batches[prof].perUp / Mult()) .. " per skill point")
-		if trainer[prof] then
-			Step("Check trainer")
-			Add("- new recipes since your last visit")
-		end
 		Shopping(plan)
 		for _, place in ipairs(places) do
 			if #place > 0 then
@@ -393,7 +392,7 @@ local function Describe(p, prof)
 			Add("- " .. s.times .. "x " .. s.recipe.name .. other)
 		end
 		local reach = math.floor(p.rank + plan.times * plan.recipe.chance * Mult())
-		if reach < GOAL and not trainer[prof] then
+		if reach < GOAL then
 			Step("Check trainer")
 			Add(reach >= p.max and "- the next rank, skill is capped at " .. p.max or "- new recipes, at about skill " .. reach)
 		end

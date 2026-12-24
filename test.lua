@@ -314,7 +314,7 @@ held[51] = 8 event("BAG_UPDATE") tick() -- one got lost: just that is replaced
 assert(label:find("Buy from vendor:|r\n%- 2x Cloth") and label:find("- 1x Bolt\n%- 9x Shirt\n"), label)
 for _ = 1, 9 do cast("Shirt") end
 held[51] = 0 event("BAG_UPDATE") tick()
-assert(label:find("1. Check trainer:") and label:find("2. Buy from vendor:|r\n%- 20x Cloth") and not label:find("4. "), label)
+assert(label:find("1. Visit trainer:|r\n%- visit the trainer for new recipes %(if any%)$") and not label:find("Next:"), label)
 event("TRAINER_SHOW") tick()
 assert(label:find("1. Buy from vendor:") and label:find("3. Check trainer:|r\n%- new recipes, at about skill 11"), label)
 GetItemInfo = function() end

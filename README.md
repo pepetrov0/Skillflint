@@ -3,7 +3,7 @@
 *Shows the cheapest thing to craft next to level a profession to 450*
 
 ![WoW 3.3.5a (WotLK)](https://img.shields.io/badge/WoW-3.3.5a%20WotLK-a335ee?style=flat-square)
-![Version](https://img.shields.io/badge/version-1.0.1-6f42c1?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.0.2-6f42c1?style=flat-square)
 
 [Features](#features) • [Installation](#installation) • [Usage](#usage) • [Limitations](#limitations) • [Development](#development) • [License](#license)
 
@@ -37,7 +37,7 @@ The panel is one numbered list; each place is its own step, and steps with nothi
 1. **Buy on auction**, **Buy from vendor**: the materials for a batch of about 10 skill points: 10 crafts of an orange recipe, 14 of a yellow one, 40 of a green one. With a skill rate set, those points are divided by it and rounded up, so at 3 an orange recipe takes 4 crafts.
 2. **Grab from mailbox**, **bank**, **guild bank**: what you already own or have just bought.
 3. **Craft**: the intermediate materials first, then the recipe itself.
-4. **Check trainer**: for new recipes or the next rank. It moves to the top once a batch is finished, until you visit a profession trainer.
+4. **Check trainer**: for new recipes or the next rank. Once a batch is finished, the panel shows only the step "1. Visit trainer" until you visit a profession trainer; then the next recipe appears.
 
 Entries disappear as you complete them. Another recipe can still be picked until your first buyout or craft; after that the batch is kept to its end. No new batch is picked while the auction house is being searched.
 
