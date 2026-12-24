@@ -28,19 +28,19 @@ local worth = {} -- [itemID] = what one unit would sell for, as of the last sear
 local searched = {} -- [itemID] = when ah[itemID] was read
 local mail = {} -- [itemID] = count waiting in the mailbox: its last contents and what was bought since
 local guild -- [tab] = { [itemID] = count }, once the guild bank has been opened
+local guildStale -- it changed: read it once per burst of events, that is a link per slot
 local panel, text
 local dirty
 local chosen = {} -- [profession] = the selected recipe's name, kept until another is cheaper
--- [profession] = the listed batch: { name, left = crafts to go, steps, took, buy, perUp, begun }. Picked afresh on
+-- [profession] = the listed batch: its plan (see ns.Pick), times = crafts to go, begun. Picked afresh on
 -- every refresh until the first buyout or craft for it, then kept to its end.
 local batches = {}
 local trainer = {} -- [profession] = true: a batch was finished since the last visit to a trainer
 local announced = {} -- last price message per item, so an unchanged price is not repeated
-local cache = {} -- [profession] = lists derived from the recipes; emptied when a recipe changes
-local subRecipes -- likewise: every known recipe without a cooldown
+local cache = {} -- [profession] = lists derived from the recipes, makers = see Makers; emptied when a recipe changes
 local stale = true -- the profession window's recipes need reading again
 local shown -- the text on the panel
-local scan -- the running search: { queue, i, page, tries, lots, sent, waiting, last, same }
+local scan -- the running search: { queue, i, page, tries, lots, sent, waiting, last = rows in `before`, same }
 local switched -- another profession was opened: search its old prices too
 local EMPTY = {}
 
@@ -89,7 +89,7 @@ end
 
 -- only tabs you may withdraw from count
 -- shortcut: ignores the daily withdrawal limit beyond "none left"
-local tabs, kinds = {}, {} -- reused: the guild bank changes often
+local kinds = {} -- [tab] = how many kinds of items
 local told, settled = {}, nil -- items arrive in batches: report once the counts stop changing
 local function ReportGuildBank()
 	if not settled or time() < settled then return end
@@ -105,8 +105,8 @@ local function ReadGuildBank()
 	for tab = 1, GetNumGuildBankTabs() do
 		local _, _, viewable, _, _, left = GetGuildBankTabInfo(tab)
 		if viewable and left ~= 0 then
-			local items = tabs[tab] or {}
-			tabs[tab], guild[tab] = items, items
+			local items = guild[tab] or {} -- reused: the guild bank changes often
+			guild[tab] = items
 			wipe(items)
 			local found = 0
 			for slot = 1, 98 do
@@ -132,20 +132,22 @@ local function Usable(recipes, out)
 	return out
 end
 
-local function SubRecipes()
-	if not subRecipes then
-		subRecipes = {}
-		for _, p in pairs(char) do Usable(p.recipes, subRecipes) end
+-- every known recipe without a cooldown, by the item it makes
+local function Makers()
+	if not cache.makers then
+		local all = {}
+		for _, p in pairs(char) do Usable(p.recipes, all) end
+		cache.makers = ns.Makers(all)
 	end
-	return subRecipes
+	return cache.makers
 end
 
 -- recipes = what p can level with, items = every price that matters for it
 local function Lists(p)
 	local l = cache[p]
 	if not l then
-		l = { recipes = Usable(p.recipes, {}), craftable = ns.Makers(SubRecipes()) }
-		l.items = ns.Items(l.recipes, SubRecipes())
+		l = { recipes = Usable(p.recipes, {}) }
+		l.items = ns.Items(l.recipes, Makers())
 		cache[p] = l
 	end
 	return l
@@ -154,58 +156,44 @@ end
 ---------------------------------------------------------------------------
 -- Recipes
 ---------------------------------------------------------------------------
-local ids, counts = {}, {} -- the reagents being read
-
-local function SameMats(mats, n)
-	if #mats ~= n then return false end
-	for j = 1, n do
-		if mats[j][1] ~= ids[j] or mats[j][2] ~= counts[j] then return false end
-	end
-	return true
-end
-
 local function ReadRecipes(p, prof)
 	local cached = true -- false while the client still lacks item data
 	-- merged, never replaced: the window's filters hide recipes
 	for i = 1, GetNumTradeSkills() do
 		local name, kind = GetTradeSkillInfo(i)
-		if name and ns.CHANCE[kind] then
-			local n, complete = GetTradeSkillNumReagents(i), true
-			for j = 1, n do
-				local matName, _, count = GetTradeSkillReagentInfo(i, j)
-				local id = LinkID(GetTradeSkillReagentItemLink(i, j))
-				if id and matName then
-					names[id] = matName
-					ids[j], counts[j] = id, count
-				else
-					complete, cached = false, false -- another update follows
-				end
-			end
-			if complete then
-				local link = GetTradeSkillItemLink(i)
-				if not link then cached = false end
-				local out = LinkID(link)
-				local lo, hi = GetTradeSkillNumMade(i)
-				local made = math.max(((lo or 1) + (hi or 1)) / 2, 1)
-				local recipeLink = GetTradeSkillRecipeLink(i)
-				local once = ns.ONCE[recipeLink and tonumber(recipeLink:match("enchant:(%d+)")) or 0]
-				local cd = GetTradeSkillCooldown(i)
-				local cooldown = cd and cd > 0 or nil
-				local chance = ns.CHANCE[kind]
-				local r = p.recipes[name]
-				local sameMats = r and SameMats(r.mats, n)
-				if not (sameMats and r.out == out and r.made == made and r.chance == chance and r.cooldown == cooldown and r.once == once) then
+		local chance = ns.CHANCE[kind]
+		if name and chance then
+			local cd = GetTradeSkillCooldown(i)
+			local cooldown = cd and cd > 0 or nil
+			local r = p.recipes[name]
+			if r and r.known then
+				-- only these ever change; reading the links again would be 1000s of strings per craft
+				if r.chance ~= chance or r.cooldown ~= cooldown then
 					wipe(cache)
-					subRecipes = nil
+					r.chance, r.cooldown = chance, cooldown
+				end
+			else
+				local mats = {}
+				for j = 1, GetTradeSkillNumReagents(i) do
+					local matName, _, count = GetTradeSkillReagentInfo(i, j)
+					local id = LinkID(GetTradeSkillReagentItemLink(i, j))
+					if not id or not matName then mats = nil break end
+					names[id] = matName
+					mats[j] = { id, count }
+				end
+				local link, recipeLink = GetTradeSkillItemLink(i), GetTradeSkillRecipeLink(i)
+				if not mats or not link then cached = false end -- another update follows
+				if mats then
+					wipe(cache)
 					if not r then
 						r = { name = name, prof = prof }
 						p.recipes[name] = r
 					end
-					if not sameMats then
-						r.mats = {}
-						for j = 1, n do r.mats[j] = { ids[j], counts[j] } end
-					end
-					r.out, r.made, r.chance, r.cooldown, r.once = out, made, chance, cooldown, once
+					local lo, hi = GetTradeSkillNumMade(i)
+					r.mats, r.out, r.made = mats, LinkID(link), math.max(((lo or 1) + (hi or 1)) / 2, 1)
+					r.once = ns.ONCE[recipeLink and tonumber(recipeLink:match("enchant:(%d+)")) or 0]
+					r.chance, r.cooldown = chance, cooldown
+					r.known = link and recipeLink and true
 				end
 			end
 		end
@@ -252,31 +240,27 @@ local function Needs(steps)
 end
 
 -- the rest of a batch that was begun: what you hold is for using now, not for selling
-local function Rest(p, prof, ups)
+local function Rest(prof, ups)
 	local b = batches[prof]
-	if not b or not b.begun then return end
-	for _, r in ipairs(Lists(p).recipes) do
-		if r.name == b.name then
-			-- what the plan left in storage to be sold stays there
-			local function have(id) return Bags(id) + (mail[id] or 0) + (b.took[id] and Bank(id) + Guild(id) or 0) end
-			-- the same materials are bought and crafted as at first, unless they no longer suffice
-			local subs, made = {}, {}
-			for _, s in ipairs(b.steps) do
-				if s.recipe ~= r and s.recipe.out and not s.recipe.cooldown then
-					subs[#subs + 1], made[s.recipe.out] = s.recipe, true
-				end
-			end
-			local function cost(id, n) if not made[id] then return Cost(id, n) end end
-			local plan = ns.Pick({ r }, subs, b.left * r.chance, ups, cost, have)
-			if plan and plan.times >= b.left then return plan end
-			return ns.Pick({ r }, SubRecipes(), b.left * r.chance, ups, Cost, have)
-		end
+	if not b or not b.begun or b.recipe.cooldown then return end
+	local r = b.recipe
+	-- what the plan left in storage to be sold stays there
+	local function have(id) return Bags(id) + (mail[id] or 0) + (b.took[id] and Bank(id) + Guild(id) or 0) end
+	-- the same materials are bought and crafted as at first, unless they no longer suffice
+	local subs = {}
+	for _, s in ipairs(b.steps) do
+		if s.recipe ~= r and not s.recipe.cooldown then subs[#subs + 1] = s.recipe end
 	end
+	local makers = ns.Makers(subs)
+	local function cost(id, n) if not makers[id] then return Cost(id, n) end end
+	local plan = ns.Pick({ r }, makers, b.times * r.chance, ups, cost, have)
+	if plan and plan.times >= b.times then return plan end
+	return ns.Pick({ r }, Makers(), b.times * r.chance, ups, Cost, have)
 end
 
 local function NewBatch(p, prof, ups)
-	local plan = ns.Pick(Lists(p).recipes, SubRecipes(), BATCH, ups, Cost, Have, SellValue, chosen[prof])
-	batches[prof] = plan and { name = plan.recipe.name, left = plan.times, steps = plan.steps, took = plan.took, buy = plan.buy, perUp = plan.perUp }
+	local plan = ns.Pick(Lists(p).recipes, Makers(), BATCH, ups, Cost, Have, SellValue, chosen[prof])
+	batches[prof] = plan
 	chosen[prof] = plan and plan.recipe.name or chosen[prof]
 	return plan
 end
@@ -286,9 +270,9 @@ local function Crafted(spell)
 		for _, s in ipairs(b.steps) do
 			if s.recipe.name == spell then b.begun = true end
 		end
-		if b.name == spell then
-			b.left = b.left - 1
-			if b.left <= 0 then batches[prof], trainer[prof] = nil, true end
+		if b.recipe.name == spell then
+			b.times = b.times - 1
+			if b.times <= 0 then batches[prof], trainer[prof] = nil, true end
 		end
 	end
 end
@@ -333,7 +317,6 @@ local function Shopping(plan)
 		end
 		if missing > 0 then
 			local cost, sold = Cost(id, missing)
-			sold = sold or 0
 			local paid = sold > 0 and sold * vendor[id] or 0
 			Buy(auction, missing - sold, id, cost and cost - paid)
 			Buy(merchant, sold, id, paid)
@@ -357,21 +340,20 @@ local function Describe(p, prof)
 	if p.rank >= p.max then
 		return "Skill is capped at " .. p.max .. ".\nTrain the next rank at a profession trainer."
 	end
-	local lists = Lists(p)
-	local missing = 0
+	local makers, missing = Makers(), 0
 	wipe(out)
 	wipe(unlisted)
 	number = 0
-	for id in pairs(lists.items) do
+	for id in pairs(Lists(p).items) do
 		if not Fresh(id) then
 			missing = missing + 1
-		elseif not vendor[id] and not ah[id] and not lists.craftable[id] then
+		elseif not vendor[id] and not ah[id] and not makers[id] then
 			unlisted[#unlisted + 1] = ItemName(id)
 		end
 	end
 
 	local ups = math.ceil((math.min(p.max, GOAL) - p.rank) / Mult())
-	local plan = Rest(p, prof, ups)
+	local plan = Rest(prof, ups)
 	if not plan then
 		-- no selection on missing prices, or on old ones being searched again
 		if missing > 0 then
@@ -501,7 +483,7 @@ end
 local TRIES = 3
 local function SendQuery()
 	if scan.waiting and time() - scan.sent < 10 then return end -- resend if no answer
-	if scan.tries >= TRIES and scan.waiting then
+	if scan.tries >= TRIES then
 		local id = scan.queue[scan.i]
 		ah[id], searched[id] = ah[id] or false, nil -- searched again on the next visit
 		Log("no usable answer for " .. ItemName(id) .. ", skipped until your next visit.")
@@ -523,7 +505,8 @@ end
 -- The game sends a page again as seller names load, even after the next page was asked for.
 -- A page that looks like the one before is believed only if it is still there after SAME seconds.
 local SAME = 3
-local rows = {}
+local rows, before = {}, {} -- this page and the one before, reused: name, stack, buyout, ...
+local keys = {} -- reused
 local function ReadResults()
 	if not scan or not scan.waiting then return end
 	scan.same = false
@@ -534,17 +517,20 @@ local function ReadResults()
 		local name, _, stack, _, _, _, _, _, buyout = GetAuctionItemInfo("list", i)
 		-- a name without the search text means this is still an older result list
 		if not name or not name:lower():find(wanted, 1, true) then return end
-		rows[i] = name .. ":" .. stack .. ":" .. (buyout or 0)
+		rows[3 * i - 2], rows[3 * i - 1], rows[3 * i] = name, stack, buyout or 0
 	end
-	local page = table.concat(rows, "\n", 1, count)
-	if count > 0 and page == scan.last and time() - scan.sent < SAME then
+	local same = count > 0 and count == scan.last
+	for i = 1, same and 3 * count or 0 do
+		if rows[i] ~= before[i] then same = false break end
+	end
+	if same and time() - scan.sent < SAME then
 		scan.same = true
 		return
 	end
-	scan.last = page
+	rows, before, scan.last = before, rows, count
 	for i = 1, count do
-		local _, _, stack, _, _, _, _, _, buyout = GetAuctionItemInfo("list", i)
-		if buyout and buyout > 0 and LinkID(GetAuctionItemLink("list", i)) == id then -- bid-only is skipped
+		local stack, buyout = before[3 * i - 1], before[3 * i]
+		if buyout > 0 and LinkID(GetAuctionItemLink("list", i)) == id then -- bid-only is skipped
 			local key = buyout * KEY + stack
 			scan.lots[key] = (scan.lots[key] or 0) + 1
 		end
@@ -554,7 +540,8 @@ local function ReadResults()
 		scan.page = scan.page + 1
 		return
 	end
-	local keys, lots, units = {}, {}, 0
+	local lots, units = {}, 0
+	wipe(keys)
 	for key in pairs(scan.lots) do keys[#keys + 1] = key end
 	table.sort(keys, CheaperEach)
 	for i, key in ipairs(keys) do
@@ -631,8 +618,7 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2)
 			if viewable then QueryGuildBankTab(tab) end
 		end
 	elseif event == "GUILDBANKBAGSLOTS_CHANGED" then
-		ReadGuildBank()
-		dirty = true
+		guildStale = true
 	elseif event == "MERCHANT_SHOW" or event == "MERCHANT_UPDATE" then -- update: late item data
 		ReadMerchant()
 	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
@@ -667,6 +653,10 @@ f:SetScript("OnUpdate", function(_, elapsed)
 	wait = 0
 	if scan and scan.same then ReadResults() end
 	if scan then SendQuery() end
+	if guildStale then
+		guildStale, dirty = false, true
+		ReadGuildBank()
+	end
 	ReportGuildBank()
 	if dirty then
 		dirty = false

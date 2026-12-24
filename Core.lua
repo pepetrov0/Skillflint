@@ -40,37 +40,37 @@ ns.VENDOR = {
 }
 
 local EMPTY = {}
+local floor = math.floor -- ns.Cost is most of the planning time
 
 -- Cost of getting n units. lots = flat { buyout, stack size, how many auctions, ... },
 -- cheapest per unit first; vendor = unit price with unlimited supply, or nil.
 -- Returns copper (stacks can't be split, so it may pay for more than n) and how many units are the
--- vendor's, or nil if too few are for sale.
+-- vendor's; copper is nil if too few are for sale.
 -- shortcut: greedy with a "one last stack" check, not an exact knapsack
 function ns.Cost(lots, vendor, n)
 	local best
-	local spent, have = 0, 0
+	local spent, sold = 0, 0
 	for i = 1, lots and #lots or 0, 3 do
 		local price, size, count = lots[i], lots[i + 1], lots[i + 2]
-		if vendor and price / size >= vendor then break end
-		if have < n then
-			-- every stack that still leaves something missing
-			local k = math.min(count, math.floor((n - have - 1) / size))
-			if k > 0 then spent, have, count = spent + k * price, have + k * size, count - k end
-			if count > 0 and size >= n - have then
+		local each = price / size
+		-- the rest is dearer still: the vendor, or the best so far, can't be beaten
+		if vendor and each >= vendor or best and spent + n * each >= best then break end
+		if size * count <= n - 1 then -- all of them, and something is still missing
+			spent, n = spent + count * price, n - count * size
+		else
+			local k = floor((n - 1) / size) -- every stack that still leaves something missing
+			if k > 0 then spent, n = spent + k * price, n - k * size end -- below 0 when n is a fraction
+			-- a stack bigger than what is needed is only ever the last one
+			if size >= n then
 				if not best or spent + price < best then best = spent + price end
-				-- a stack bigger than what is needed is only ever the last one
-				if size == n - have then spent, have = spent + price, have + size end
+				if size == n then return best, 0 end
 			end
 		end
 	end
-	local sold = 0
-	if have >= n then
-		if not best or spent < best then best = spent end
-	elseif vendor then
-		local cost = spent + (n - have) * vendor
-		if not best or cost < best then best, sold = cost, n - have end
+	if vendor then
+		local cost = spent + n * vendor
+		if not best or cost < best then best, sold = cost, n end
 	end
-	if not best then return end
 	return best, sold
 end
 
@@ -205,30 +205,27 @@ function acquire(ctx, st, id, n)
 	return true
 end
 
--- { [itemID] = { recipe, ... } }, remembered for the last list: pass a new one when a recipe changes
-local lastSubs, lastMakers
-function ns.Makers(subRecipes)
-	if subRecipes == lastSubs then return lastMakers end
+-- { [itemID] = { recipe, ... } }
+function ns.Makers(recipes)
 	local t = {}
-	for _, r in ipairs(subRecipes) do
+	for _, r in ipairs(recipes) do
 		if r.out then
 			t[r.out] = t[r.out] or {}
 			table.insert(t[r.out], r)
 		end
 	end
-	lastSubs, lastMakers = subRecipes, t
 	return t
 end
 
 -- Every item whose price matters for leveling with `recipes`, nested ones included.
-function ns.Items(recipes, subRecipes)
-	local by, out = ns.Makers(subRecipes), {}
+function ns.Items(recipes, makers)
+	local out = {}
 	local function add(r)
 		for _, m in ipairs(r.mats) do
 			local id = m[1]
 			if not out[id] then
 				out[id] = true
-				for _, sub in ipairs(by[id] or EMPTY) do add(sub) end
+				for _, sub in ipairs(makers[id] or EMPTY) do add(sub) end
 			end
 		end
 	end
@@ -255,6 +252,17 @@ local function ordered(order, times)
 	return out
 end
 
+-- a material that can't be had in such numbers, whatever the plan: cheaper to know than to find out
+local function short(ctx, r, times)
+	for _, m in ipairs(r.mats) do
+		local id = m[1]
+		if not ctx.makers[id] then
+			local n = m[2] * times - ctx.have(id)
+			if n > 0 and not ctx.cost(id, n) then return true end
+		end
+	end
+end
+
 -- the recipes tried, three slots each: recipe, crafts, cost per expected skill-up
 local options = {}
 
@@ -264,14 +272,14 @@ local options = {}
 -- `current` (a recipe name) is kept unless the other one really is cheaper.
 -- Returns { recipe, times, steps, buy, took = owned used,
 -- cost = gold to spend + what the owned ones would sell for, perUp }.
-function ns.Pick(recipes, subRecipes, batch, ups, cost, have, value, current)
-	local ctx = { makers = ns.Makers(subRecipes), cost = cost, have = have, value = value }
+function ns.Pick(recipes, makers, batch, ups, cost, have, value, current)
+	local ctx = { makers = makers, cost = cost, have = have, value = value }
 	local st = { used = {}, took = {}, buy = {}, order = {}, stepTimes = {}, cost = 0 }
 	local count, min, kept = 0, nil, nil
 	for _, r in ipairs(recipes) do
 		if r.chance > 0 then
 			for k = math.ceil(math.min(batch, ups) / r.chance), 1, -1 do
-				local ok = craft(ctx, st, r, k)
+				local ok = not short(ctx, r, k) and craft(ctx, st, r, k)
 				local per = st.cost / (k * r.chance)
 				undo(0)
 				if ok then

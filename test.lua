@@ -19,7 +19,7 @@ assert(ns.Cost(lots, 30, 12) == 50 + 7 * 30)
 assert(select(2, ns.Cost(lots, 30, 12)) == 7 and select(2, ns.Cost(lots, nil, 5)) == 0)
 assert(ns.Cost(false, 3, 4) == 12 and not ns.Cost(false, nil, 1))
 local function pick(recipes, subs, ups, cost, have, value, current)
-	return ns.Pick(recipes, subs, 10, ups or 450, cost, have or none, value, current)
+	return ns.Pick(recipes, ns.Makers(subs), 10, ups or 450, cost, have or none, value, current)
 end
 -- too little for sale: a smaller batch
 assert(pick({ shirt }, {}, nil, function(id, n) return n <= 2 and n or nil end).times == 2)
@@ -36,6 +36,8 @@ assert(pick({ belt }, {}, nil, prices({ [1] = 5 })).times == 40)
 -- buying is cheaper than crafting
 p = pick({ shirt }, { bolt }, nil, prices({ [1] = 100, [2] = 50 }))
 assert(p.cost == 500 and p.buy[2] == 10 and #p.steps == 1)
+-- too little for sale of what only the shop has, plus what is owned
+assert(pick({ shirt }, {}, nil, function(_, n) return n <= 2 and n or nil end, function() return 3 end).times == 5)
 -- owned materials are free, even two levels down
 p = pick({ shirt }, { bolt }, nil, prices({ [1] = 100, [2] = 50 }), function(id) return id == 1 and 20 or 0 end)
 assert(p.cost == 0 and p.steps[1].recipe == bolt)
@@ -48,8 +50,8 @@ assert(pick({ a, b }, {}, nil, prices({ [7] = 100, [8] = 103 }), none, nil, "B")
 assert(not pick({ shirt }, { bolt, r("Back", 1, 0, { { 2, 1 } }) }, nil, prices({})))
 -- grey recipes are searched only for what feeds a coloured one
 local grey = r("Grey", 9, 0, { { 90, 1 } })
-assert(not ns.Items({ grey, shirt }, { grey, bolt, shirt })[90])
-assert(ns.Items({ shirt }, { bolt })[1] and bolt.chance == 0)
+assert(not ns.Items({ grey, shirt }, ns.Makers({ grey, bolt, shirt }))[90])
+assert(ns.Items({ shirt }, ns.Makers({ bolt }))[1] and bolt.chance == 0)
 
 -- owned materials weigh in at their sale value: using A's costs 90 a craft, buying B's costs 50
 local one = function(id) return id == 7 and 100 or 0 end
@@ -143,7 +145,7 @@ event("ADDON_LOADED", "Skillflint")
 local window = TradeSkillFrame
 AuctionFrame, TradeSkillFrame = frame(), nil
 event("AUCTION_HOUSE_SHOW")
-for _ = 1, 3 do scripts.OnUpdate(nil, 1) end
+for _ = 1, 3 do tick() end
 assert(not queried and #logged == 0)
 event("AUCTION_HOUSE_CLOSED")
 AuctionFrame, TradeSkillFrame = nil, window
@@ -306,9 +308,19 @@ event("TRAINER_SHOW") tick()
 assert(label:find("1. Buy from vendor:") and label:find("3. Check trainer:|r\n%- new recipes, at about skill 21"), label)
 GetItemInfo = function() end
 -- the cooldown is known from the recipe, before it ever runs
-GetTradeSkillRecipeLink = function(i) return i == 2 and "|Henchant:47280|h" or nil end
+mats[3] = { 51, 1 } -- a new recipe, the shirt is grey now
+GetNumTradeSkills = function() return 3 end
+GetTradeSkillInfo = function(i) return ({ "Bolt", "Shirt", "Glass" })[i], i == 3 and "optimal" or "trivial" end
+GetTradeSkillRecipeLink = function(i) return i == 3 and "|Henchant:47280|h" or nil end
 held[50] = 20 event("TRADE_SKILL_UPDATE") tick()
-assert(label:find("- 1x Bolt\n%- 1x Shirt\n"), label)
+assert(label:find("- 1x Bolt\n%- 1x Glass\n"), label)
+-- once read, only the colour and the cooldown are looked at again
+local read = GetTradeSkillReagentItemLink
+GetTradeSkillReagentItemLink = function(i, j) assert(i ~= 3, "read again") return read(i, j) end
+GetTradeSkillCooldown = function(i) return i == 3 and 60 or nil end
+event("TRADE_SKILL_UPDATE") tick()
+assert(label:find("No known recipe"), label)
+GetTradeSkillCooldown = function() end
 -- only the profession opened last is searched; opening another one mid-search switches to it
 local prof, mat = "Alchemy", 60
 GetTradeSkillLine = function() return prof, 1, 450 end
