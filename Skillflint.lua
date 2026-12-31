@@ -410,6 +410,23 @@ local function Describe(p, prof)
 	return table.concat(out, "\n")
 end
 
+-- 3.3.5 can leave children beneath their parent: take the leader's strata and level (one up
+-- if it is the parent) and restack them all. leader == frame restacks in place.
+local function Follow(frame, leader)
+	local function Place(f, strata, level)
+		local old, children, offsets = f:GetFrameLevel(), { f:GetChildren() }, {}
+		for i, child in ipairs(children) do -- read before moving anything
+			offsets[i] = child:GetFrameLevel() - old
+			-- backdrops (ElvUI's, or marked .below) belong underneath
+			if child ~= f.backdrop and not child.below then offsets[i] = math.max(offsets[i], 1) end
+		end
+		f:SetFrameStrata(strata)
+		f:SetFrameLevel(level)
+		for i, child in ipairs(children) do Place(child, strata, math.max(level + offsets[i], 0)) end
+	end
+	Place(frame, leader:GetFrameStrata(), leader:GetFrameLevel() + (frame:GetParent() == leader and 1 or 0))
+end
+
 local function CreatePanel()
 	panel = CreateFrame("Frame", "SkillflintPanel", TradeSkillFrame)
 	local anchor = TradeSkillFrame.backdrop -- ElvUI's visible edge
@@ -430,6 +447,8 @@ local function CreatePanel()
 	text:SetPoint("TOPLEFT", 12, -12)
 	text:SetWidth(246)
 	text:SetJustifyH("LEFT")
+	panel:HookScript("OnShow", function(self) Follow(self, TradeSkillFrame) end)
+	Follow(panel, TradeSkillFrame) -- made shown, so no OnShow the first time
 end
 
 local function Refresh()
@@ -633,6 +652,7 @@ local function Export()
 	end
 	exportBox:SetText(Base64(table.concat(lines, "\n")))
 	exportBox:Show()
+	Follow(exportBox, StaticPopup1)
 	exportBox:SetFocus()
 	exportBox:HighlightText()
 	Log(#lines .. " vendor items: Ctrl+C copies them, Escape closes.")

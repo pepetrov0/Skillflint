@@ -95,11 +95,13 @@ local function frame()
 		if k == "SetText" then return function(_, t) exported = t end end
 		if k == "Hide" then return function() hidden = true end end
 		if k == "IsShown" then return function() return true end end
+		if k == "GetFrameLevel" then return function() return 1 end end
 		if k == "SetTemplate" or k == "backdrop" then return nil end
 		return function() end
 	end })
 end
 CreateFrame, TradeSkillFrame, AuctionFrame = frame, frame(), nil
+StaticPopup1 = frame()
 GetRealmName = function() return "R" end
 local bid, inbox = nil, 0
 hooksecurefunc = function(name, fn) assert(name == "PlaceAuctionBid") bid = fn end
